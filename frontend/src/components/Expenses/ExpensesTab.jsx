@@ -3,7 +3,7 @@ import api from '../../api/index.js';
 import useIsNarrow from '../../hooks/useIsNarrow.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import ApproveAllDialog from '../ApproveAllDialog.jsx';
-import { exportExpensesPDF } from '../../utils/pdf.js';
+import { exportExpensesPDF, exportTagwisePDF } from '../../utils/pdf.js';
 
 const TAG_COLORS = ['#6366f1', '#ec4899', '#f59e0b', '#10b981', '#3b82f6', '#ef4444', '#8b5cf6', '#06b6d4'];
 
@@ -156,7 +156,9 @@ export default function ExpensesTab() {
     }
   };
 
-  const filtered = useMemo(() => {
+  // Every filter except the tag one. The tag dropdown is built from this, so it offers
+  // only tags that actually occur under the filters currently in effect.
+  const baseFiltered = useMemo(() => {
     const today = todayStr();
     return expenses.filter((e) => {
       if (period !== 'all') {
@@ -166,11 +168,28 @@ export default function ExpensesTab() {
         if (period === 'custom' && !inRange(d, customFrom, customTo)) return false;
       }
       if (filterYard && e.yard !== filterYard) return false;
-      if (filterTag && !e.tags?.some((t) => t._id === filterTag)) return false;
       if (filterStatus && (e.status || 'pending') !== filterStatus) return false;
       return true;
     });
-  }, [expenses, period, customFrom, customTo, filterTag, filterYard, filterStatus]);
+  }, [expenses, period, customFrom, customTo, filterYard, filterStatus]);
+
+  const filtered = useMemo(
+    () => (filterTag ? baseFiltered.filter((e) => e.tags?.some((t) => t._id === filterTag)) : baseFiltered),
+    [baseFiltered, filterTag]
+  );
+
+  // The tag currently selected stays in the list even when the other filters leave it
+  // with nothing, so the dropdown never goes blank on a selection that is still active.
+  const tagsInScope = useMemo(() => {
+    const counts = new Map();
+    baseFiltered.forEach((e) => (e.tags || []).forEach((t) => {
+      const id = t?._id || t;
+      counts.set(id, (counts.get(id) || 0) + 1);
+    }));
+    return tags
+      .filter((t) => counts.has(t._id) || t._id === filterTag)
+      .map((t) => ({ ...t, count: counts.get(t._id) || 0 }));
+  }, [baseFiltered, tags, filterTag]);
 
   const totalFiltered = useMemo(
     () => filtered.reduce((sum, e) => sum + e.amount, 0),
@@ -481,10 +500,10 @@ export default function ExpensesTab() {
               </select>
               {/* Tag filter */}
               {tags.length > 0 && (
-                <select value={filterTag} onChange={(e) => setFilterTag(e.target.value)} style={{ width: 160 }}>
-                  <option value="">All Tags</option>
-                  {tags.map((t) => (
-                    <option key={t._id} value={t._id}>{t.name}</option>
+                <select value={filterTag} onChange={(e) => setFilterTag(e.target.value)} style={{ width: 200 }}>
+                  <option value="">All Tags ({tagsInScope.length})</option>
+                  {tagsInScope.map((t) => (
+                    <option key={t._id} value={t._id}>{t.name} ({t.count})</option>
                   ))}
                 </select>
               )}
@@ -554,12 +573,22 @@ export default function ExpensesTab() {
                 <button className="btn-primary btn-sm" onClick={() => { setError(''); setFormOpen(true); }}>+ Add</button>
               )}
               {filtered.length > 0 && (
-                <button
-                  className="btn-ghost btn-sm"
-                  onClick={() => exportExpensesPDF({ filtered, totalFiltered, period, selectedTagObj })}
-                >
-                  ↓ PDF
-                </button>
+                <>
+                  <button
+                    className="btn-ghost btn-sm"
+                    title="Every record in this view, one row each"
+                    onClick={() => exportExpensesPDF({ filtered, totalFiltered, subtitle: scopeLabel })}
+                  >
+                    ↓ PDF
+                  </button>
+                  <button
+                    className="btn-ghost btn-sm"
+                    title="One row per tag, with totals and share"
+                    onClick={() => exportTagwisePDF({ kind: 'expense', filtered, tags, subtitle: scopeLabel })}
+                  >
+                    ↓ Tag-wise
+                  </button>
+                </>
               )}
             </div>
           </div>

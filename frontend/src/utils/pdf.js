@@ -162,6 +162,16 @@ export function exportSalesPDF({ filtered, filterMaterial, selectedMaterial, fil
   doc.save(`sales-report-${new Date().toISOString().slice(0, 10)}.pdf`);
 }
 
+
+// Pending rows are not final yet, so they are printed amber rather than silently looking
+// like settled figures.
+function markPending(data) {
+  if (data.section !== 'body') return;
+  if (data.row.raw && data.row.raw[5] === 'Pending') {
+    data.cell.styles.textColor = [161, 98, 7];
+  }
+}
+
 /* ============================================================
    Item-wise report
    ============================================================ */
@@ -587,77 +597,186 @@ export function exportStockMovementPDF({ periodLabel, yardLabel, rows, totals })
 
 const MONTH_NAMES_PDF = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
-export function exportIncomePDF({ filtered, totalFiltered, period, selectedTagObj }) {
+export function exportIncomePDF({ filtered, totalFiltered, subtitle }) {
   const doc = new jsPDF({ unit: 'mm', format: 'a4' });
 
-  const parts = [];
-  if (period !== 'all') parts.push(`Period: ${period}`);
-  if (selectedTagObj) parts.push(`Tag: ${selectedTagObj.name}`);
-  const subtitle = parts.length ? parts.join('  ·  ') : 'All records';
+  addHeader(doc, 'Income Report', subtitle || 'All records');
 
-  addHeader(doc, 'Income Report', subtitle);
-
-  const stats = [
+  let y = addStatRow(doc, [
     { label: 'Records', value: filtered.length },
     { label: 'Total Income', value: Number(totalFiltered).toLocaleString('en-US', { minimumFractionDigits: 2 }) },
-  ];
-
-  let y = addStatRow(doc, stats, 40);
+  ], 40);
 
   autoTable(doc, {
     startY: y,
-    head: [['Date', 'Description', 'Yard', 'Tags', 'Amount']],
+    head: [['Date', 'Description', 'Yard', 'Tags', 'Created By', 'Status', 'Amount']],
     body: filtered.map((inc) => [
       new Date(inc.createdAt).toLocaleDateString(),
       inc.description || '—',
       inc.yard || 'hospital',
       inc.tags?.map((t) => t.name).join(', ') || '—',
+      inc.createdBy || '—',
+      (inc.status || 'pending') === 'approved' ? 'Approved' : 'Pending',
       Number(inc.amount).toLocaleString('en-US', { minimumFractionDigits: 2 }),
     ]),
     headStyles: { fillColor: BRAND_COLOR, fontSize: 9, fontStyle: 'bold' },
     bodyStyles: { fontSize: 8.5 },
     alternateRowStyles: { fillColor: [248, 250, 252] },
-    columnStyles: { 4: { halign: 'right', fontStyle: 'bold' } },
+    columnStyles: { 6: { halign: 'right', fontStyle: 'bold' } },
     margin: { left: 14, right: 14 },
+    didParseCell: markPending,
   });
 
   doc.save(`income-report-${new Date().toISOString().slice(0, 10)}.pdf`);
 }
 
-export function exportExpensesPDF({ filtered, totalFiltered, period, selectedTagObj }) {
+export function exportExpensesPDF({ filtered, totalFiltered, subtitle }) {
   const doc = new jsPDF({ unit: 'mm', format: 'a4' });
 
-  const parts = [];
-  if (period !== 'all') parts.push(`Period: ${period}`);
-  if (selectedTagObj) parts.push(`Tag: ${selectedTagObj.name}`);
-  const subtitle = parts.length ? parts.join('  ·  ') : 'All records';
+  addHeader(doc, 'Expenses Report', subtitle || 'All records');
 
-  addHeader(doc, 'Expenses Report', subtitle);
-
-  const stats = [
+  let y = addStatRow(doc, [
     { label: 'Expenses', value: filtered.length },
     { label: 'Total Amount', value: Number(totalFiltered).toLocaleString('en-US', { minimumFractionDigits: 2 }) },
-  ];
-
-  let y = addStatRow(doc, stats, 40);
+  ], 40);
 
   autoTable(doc, {
     startY: y,
-    head: [['Date', 'Description', 'Tags', 'Amount']],
+    head: [['Date', 'Description', 'Yard', 'Tags', 'Created By', 'Status', 'Amount']],
     body: filtered.map((e) => [
       new Date(e.createdAt).toLocaleDateString(),
       e.description || '—',
+      e.yard || 'hospital',
       e.tags?.map((t) => t.name).join(', ') || '—',
+      e.createdBy || '—',
+      (e.status || 'pending') === 'approved' ? 'Approved' : 'Pending',
       Number(e.amount).toLocaleString('en-US', { minimumFractionDigits: 2 }),
     ]),
     headStyles: { fillColor: BRAND_COLOR, fontSize: 9, fontStyle: 'bold' },
     bodyStyles: { fontSize: 8.5 },
     alternateRowStyles: { fillColor: [248, 250, 252] },
-    columnStyles: { 3: { halign: 'right', fontStyle: 'bold' } },
+    columnStyles: { 6: { halign: 'right', fontStyle: 'bold' } },
     margin: { left: 14, right: 14 },
+    didParseCell: markPending,
   });
 
   doc.save(`expenses-report-${new Date().toISOString().slice(0, 10)}.pdf`);
+}
+
+/* ============================================================
+   Tag-wise report — expenses and income
+   ============================================================ */
+
+/**
+ * Every tag over the chosen period, whether anything was filed under it or not.
+ *
+ * Like the item-wise report, the contrast is the point: a tag used at least once prints
+ * in green, an unused one in grey, so "what did we not spend on this month" is answerable
+ * from the same page as "what did we".
+ */
+export function exportTagwisePDF({ kind, filtered, tags, subtitle }) {
+  const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+  const isIncome = kind === 'income';
+
+  addHeader(doc, `${isIncome ? 'Income' : 'Expenses'} — Tag-wise Report`, subtitle || 'All records');
+
+  // A record carrying two tags counts in full under each, because the question this
+  // answers is "how much went to this tag". That makes the column a set of overlapping
+  // totals rather than a partition, so when it happens the footer says so outright.
+  const totals = new Map();
+  let noTagCount = 0, noTagValue = 0, multiTagged = 0;
+
+  filtered.forEach((r) => {
+    const list = r.tags || [];
+    const amount = Number(r.amount) || 0;
+    if (list.length > 1) multiTagged += 1;
+    if (!list.length) { noTagCount += 1; noTagValue += amount; return; }
+    list.forEach((t) => {
+      const id = String(t?._id || t);
+      const row = totals.get(id) || { key: id, name: t?.name || '—', records: 0, value: 0 };
+      row.records += 1;
+      row.value += amount;
+      totals.set(id, row);
+    });
+  });
+
+  // Start from the full tag list so an unused tag still gets a line, then add anything
+  // referenced by a record whose tag has since been deleted.
+  const seen = new Set();
+  const rows = (tags || []).map((t) => {
+    const hit = totals.get(String(t._id));
+    if (hit) seen.add(String(t._id));
+    return hit ? { ...hit, name: t.name } : { key: String(t._id), name: t.name, records: 0, value: 0 };
+  });
+  totals.forEach((row, key) => { if (!seen.has(key)) rows.push(row); });
+
+  const active = rows.filter((r) => r.records > 0);
+  if (noTagCount) active.push({ key: '__none__', name: '(no tag)', records: noTagCount, value: noTagValue });
+  active.sort((a, b) => b.value - a.value);
+  const idle = rows.filter((r) => r.records === 0).sort((a, b) => a.name.localeCompare(b.name));
+  const ordered = [...active, ...idle];
+
+  const grandTotal = filtered.reduce((n, r) => n + (Number(r.amount) || 0), 0);
+  const pct = (v) => (grandTotal ? `${((v / grandTotal) * 100).toFixed(1)}%` : '—');
+
+  let y = addStatRow(doc, [
+    { label: 'Tags used', value: `${active.length} of ${ordered.length}` },
+    { label: 'Records', value: filtered.length },
+    { label: isIncome ? 'Total Income' : 'Total Amount', value: grandTotal.toLocaleString('en-US', { minimumFractionDigits: 2 }) },
+  ], 40);
+
+  doc.setFontSize(8);
+  doc.setFont('helvetica', 'normal');
+  doc.setTextColor(...ACTIVE_TEXT);
+  doc.text('Green: used in this period', 14, y);
+  doc.setTextColor(...IDLE_TEXT);
+  doc.text('Grey: not used at all', 80, y);
+  y += 5;
+
+  if (multiTagged) {
+    doc.setTextColor(150, 80, 0);
+    doc.text(`${multiTagged} record${multiTagged === 1 ? '' : 's'} carry more than one tag and are counted under each, so the rows add up to more than the total.`, 14, y);
+    y += 5;
+  }
+
+  autoTable(doc, {
+    startY: y,
+    head: [['Tag', 'Records', 'Total', 'Share']],
+    body: ordered.map((r) => [
+      r.name,
+      r.records || '—',
+      r.records ? r.value.toLocaleString('en-US', { minimumFractionDigits: 2 }) : '—',
+      r.records ? pct(r.value) : '—',
+    ]),
+    foot: [[
+      'Total',
+      filtered.length,
+      grandTotal.toLocaleString('en-US', { minimumFractionDigits: 2 }),
+      grandTotal ? '100.0%' : '—',
+    ]],
+    headStyles: { fillColor: BRAND_COLOR, fontSize: 9, fontStyle: 'bold' },
+    footStyles: { fillColor: [240, 243, 246], textColor: DARK, fontStyle: 'bold', fontSize: 9 },
+    bodyStyles: { fontSize: 8.5 },
+    columnStyles: {
+      1: { halign: 'right' },
+      2: { halign: 'right', fontStyle: 'bold' },
+      3: { halign: 'right' },
+    },
+    margin: { left: 14, right: 14 },
+    // alternateRowStyles would fight the green/grey split, so rows are coloured here.
+    didParseCell: (data) => {
+      if (data.section === 'head' && data.column.index > 0) data.cell.styles.halign = 'right';
+      if (data.section !== 'body') return;
+      if (data.row.index < active.length) {
+        data.cell.styles.fillColor = ACTIVE_FILL;
+        data.cell.styles.textColor = data.column.index === 0 ? DARK : ACTIVE_TEXT;
+      } else {
+        data.cell.styles.textColor = IDLE_TEXT;
+      }
+    },
+  });
+
+  doc.save(`${isIncome ? 'income' : 'expenses'}-tagwise-${new Date().toISOString().slice(0, 10)}.pdf`);
 }
 
 const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];

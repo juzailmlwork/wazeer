@@ -20,8 +20,21 @@ export default function SuppliersTab() {
   // two columns.
   const narrow = useIsNarrow(900);
   const [formOpen, setFormOpen] = useState(false);
+  const [search, setSearch] = useState('');
 
   useEffect(() => { fetchSuppliers(); }, []);
+
+  // Name or phone, case- and space-insensitive. Phone is matched on digits alone so a
+  // number saved as "077 123 4567" is still found by typing 0771234567.
+  const visible = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return suppliers;
+    const digits = q.replace(/\D/g, '');
+    return suppliers.filter((s) =>
+      (s.name || '').toLowerCase().includes(q) ||
+      (digits && String(s.phone || '').replace(/\D/g, '').includes(digits))
+    );
+  }, [suppliers, search]);
 
   const fetchSuppliers = async () => {
     try {
@@ -136,7 +149,16 @@ export default function SuppliersTab() {
           <div style={{ padding: '16px 20px', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <h2 style={{ fontSize: 16, fontWeight: 600 }}>Suppliers</h2>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <span style={{ color: 'var(--text-muted)', fontSize: 13 }}>{suppliers.length} suppliers</span>
+              <input
+                type="search"
+                placeholder="Search name or phone"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                style={{ width: 200, padding: '5px 10px', fontSize: 13 }}
+              />
+              <span style={{ color: 'var(--text-muted)', fontSize: 13, whiteSpace: 'nowrap' }}>
+                {search.trim() ? `${visible.length} of ${suppliers.length}` : `${suppliers.length} suppliers`}
+              </span>
               {narrow && (
                 <button className="btn-primary btn-sm" onClick={openAddForm}>+ Add</button>
               )}
@@ -146,6 +168,8 @@ export default function SuppliersTab() {
             <div className="empty-state">Loading...</div>
           ) : suppliers.length === 0 ? (
             <div className="empty-state">No suppliers yet. Add one!</div>
+          ) : visible.length === 0 ? (
+            <div className="empty-state">No supplier matches “{search.trim()}”.</div>
           ) : (
             <table>
               <thead>
@@ -156,7 +180,7 @@ export default function SuppliersTab() {
                 </tr>
               </thead>
               <tbody>
-                {suppliers.map((s) => (
+                {visible.map((s) => (
                   <tr key={s._id}>
                     <td style={{ fontWeight: 500 }}>{s.name}</td>
                     <td style={{ color: 'var(--text-muted)' }}>{s.phone || '—'}</td>

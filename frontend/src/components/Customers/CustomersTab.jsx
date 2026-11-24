@@ -20,8 +20,21 @@ export default function CustomersTab() {
   // two columns.
   const narrow = useIsNarrow(900);
   const [formOpen, setFormOpen] = useState(false);
+  const [search, setSearch] = useState('');
 
   useEffect(() => { fetchCustomers(); }, []);
+
+  // Name or phone, case- and space-insensitive. Phone is matched on digits alone so a
+  // number saved as "077 123 4567" is still found by typing 0771234567.
+  const visible = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return customers;
+    const digits = q.replace(/\D/g, '');
+    return customers.filter((c) =>
+      (c.name || '').toLowerCase().includes(q) ||
+      (digits && String(c.phone || '').replace(/\D/g, '').includes(digits))
+    );
+  }, [customers, search]);
 
   const fetchCustomers = async () => {
     try {
@@ -138,7 +151,16 @@ export default function CustomersTab() {
           <div style={{ padding: '16px 20px', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <h2 style={{ fontSize: 16, fontWeight: 600 }}>Customers</h2>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <span style={{ color: 'var(--text-muted)', fontSize: 13 }}>{customers.length} customers</span>
+              <input
+                type="search"
+                placeholder="Search name or phone"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                style={{ width: 200, padding: '5px 10px', fontSize: 13 }}
+              />
+              <span style={{ color: 'var(--text-muted)', fontSize: 13, whiteSpace: 'nowrap' }}>
+                {search.trim() ? `${visible.length} of ${customers.length}` : `${customers.length} customers`}
+              </span>
               {narrow && (
                 <button className="btn-primary btn-sm" onClick={openAddForm}>+ Add</button>
               )}
@@ -148,6 +170,8 @@ export default function CustomersTab() {
             <div className="empty-state">Loading...</div>
           ) : customers.length === 0 ? (
             <div className="empty-state">No customers yet. Add one!</div>
+          ) : visible.length === 0 ? (
+            <div className="empty-state">No customer matches “{search.trim()}”.</div>
           ) : (
             <table>
               <thead>
@@ -158,7 +182,7 @@ export default function CustomersTab() {
                 </tr>
               </thead>
               <tbody>
-                {customers.map((c) => (
+                {visible.map((c) => (
                   <tr key={c._id}>
                     <td style={{ fontWeight: 500 }}>{c.name}</td>
                     <td style={{ color: 'var(--text-muted)' }}>{c.phone}</td>

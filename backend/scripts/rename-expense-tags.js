@@ -9,6 +9,9 @@
  * Matching is on the tag's current name, trimmed and case-insensitive, because some codes
  * are stored in a different case than they were written down (GLs, S40KW, S35KW).
  *
+ * The list below is whatever batch is currently being renamed; earlier batches are in
+ * this file's git history.
+ *
  * Dry run by default. Pass --apply to write.
  */
 require('dotenv').config({ path: require('path').join(__dirname, '..', '.env') });
@@ -18,42 +21,20 @@ const Expense = require('../models/Expense');
 
 const APPLY = process.argv.includes('--apply');
 
-// [ current name, new name ] — exactly as supplied.
+// [ current name, new name ].
+//
+// The left-hand side is the name as it is actually stored, which differs in spelling from
+// the handwritten list in two places: the note reads "BLE - KMI" and "No.2 BLE" while the
+// database holds "BLE - Kml" and "NO2 BLE". Each is the only tag of its shape left, so
+// there is no ambiguity about which one was meant.
 const RENAMES = [
-  ['SLY', 'Salary'],
-  ['DVR Charges', 'Driver charges'],
-  ['DSL', 'Diesel'],
-  ['HIRE CHR', 'Hire Charges'],
-  ['MVM - TATA', 'Repair & other tata (1613)'],
-  ['MVM - CNTR', 'Repair & other canter'],
-  ['MVM - ISZU', 'Repair & other isuzu'],
-  ['MVM - FLK', 'Repair & other Forklift (Komatsu)'],
-  ['MVM - FTN', 'Repair & other Forton'],
-  ['MVM - LYD', 'Repair & other Leyland'],
-  ['GRY - HME', 'Grocery'],
-  ['OTHR', 'Other Expenses'],
-  ['GAS', 'Gas'],
-  ['OXN', 'Oxygen'],
-  ['ELY', 'Electricity'],
-  ['WTR', 'Water Bill'],
-  ['WBC', 'weight Bridge Charges'],
-  ['BNK', 'Bank Charges'],
-  ['OIL', 'All type of oil'],
-  ['FE', 'Food Expenses'],
-  ['LE', 'Lunch Expenses'],
-  ['DTN', 'Donations'],
-  ['SLE EXP', 'Scale Expenses'],
-  ['WC', 'Wheel Charges'],
-  ['PLCE', 'Police'],
-  ['ITE', 'Income Tax Expenses'],
-  ['TAC', 'Tips And Commission'],
-  ['NOE', 'Non Operating Expenses'],
-  ['DL', 'Disposal Lorry'],
-  ['GLs', 'Gloves'],
-  ['AF', 'Audit Fees'],
-  ['S40KW', 'Solar 40kw'],
-  ['S35KW', 'Solar 35kw'],
-  ['VL', 'Vehicle Lease'],
+  ['BLE - Kml', 'Bale kambi Exp'],
+  ['CB Auto BLE', 'CB Auto Bale'],
+  ['CB BLE', 'CB Bale'],
+  ['NO2 BLE', 'No.2 Bale'],
+  ['ST', 'Sabawa Tax'],
+  ['YKA BLE', 'Yakada Bale'],
+  ['BR', 'Building Rent'],
 ];
 
 const key = (s) => String(s || '').trim().toLowerCase();
