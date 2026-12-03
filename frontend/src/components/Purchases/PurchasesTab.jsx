@@ -34,13 +34,12 @@ const PERIODS = [
   { id: 'custom', label: 'Custom' },
 ];
 
-// A rejected record is kept rather than deleted, so the list needs a way to reach it —
-// and a way to see what is still waiting on a decision.
+// Rejecting removes the record outright, so 'rejected' is not a state anything can be
+// found in and the filter does not offer it.
 const STATUSES = [
   { id: '', label: 'All Statuses' },
   { id: 'pending', label: 'Pending' },
   { id: 'approved', label: 'Approved' },
-  { id: 'rejected', label: 'Rejected' },
 ];
 
 // Records written before rejection existed have no status field at all.
@@ -93,10 +92,16 @@ export default function PurchasesTab() {
     setTransactions((prev) => prev.map((tx) => (tx._id === id ? { ...tx, ...data } : tx)));
   };
 
+  // Rejecting deletes the record rather than parking it in a state someone has to clear
+  // out later. There is no undo, so the confirm says so rather than implying a review.
   const handleReject = async (id) => {
-    if (!window.confirm('Reject this purchase? It stays on record and stops counting towards the totals.')) return;
-    const { data } = await api.patch(`/transactions/${id}/reject`);
-    setTransactions((prev) => prev.map((tx) => (tx._id === id ? { ...tx, ...data } : tx)));
+    if (!window.confirm('Reject this purchase? It will be deleted permanently. This cannot be undone.')) return;
+    try {
+      await api.delete(`/transactions/${id}`);
+      setTransactions((prev) => prev.filter((tx) => tx._id !== id));
+    } catch (err) {
+      alert(err.response?.data?.message || 'Could not reject');
+    }
   };
 
   const filtered = useMemo(() => {
@@ -321,7 +326,7 @@ export default function PurchasesTab() {
               <button
                 className="btn-ghost btn-sm"
                 title="Every item over this period, showing which ones moved"
-                onClick={() => exportItemwisePDF({ kind: 'purchase', filtered, materials, subtitle: scopeLabel, includeRejected: filterStatus === 'rejected' })}
+                onClick={() => exportItemwisePDF({ kind: 'purchase', filtered, materials, subtitle: scopeLabel })}
               >
                 ↓ Item PDF
               </button>
@@ -410,9 +415,8 @@ export default function PurchasesTab() {
                       <td>
                         <span className="badge" style={
                           statusOf(tx) === 'approved' ? { background: '#dcfce7', color: '#15803d' }
-                          : statusOf(tx) === 'rejected' ? { background: 'var(--danger-light)', color: 'var(--danger)' }
                           : { background: '#fef9c3', color: '#a16207' }}>
-                          {statusOf(tx) === 'approved' ? 'Approved' : statusOf(tx) === 'rejected' ? 'Rejected' : 'Pending'}
+                          {statusOf(tx) === 'approved' ? 'Approved' : 'Pending'}
                         </span>
                       </td>
                       <td style={{ textAlign: 'right', fontWeight: 700, color: 'var(--primary-dark)', whiteSpace: 'nowrap' }}>
@@ -429,11 +433,6 @@ export default function PurchasesTab() {
                             <div style={{ display: 'flex', gap: 4 }}>
                               <button className="btn-primary btn-sm" onClick={() => handleApprove(tx._id)}>Approve</button>
                               <button className="btn-danger btn-sm" onClick={() => handleReject(tx._id)}>Reject</button>
-                            </div>
-                          ) : statusOf(tx) === 'rejected' ? (
-                            <div style={{ display: 'flex', gap: 4 }}>
-                              <button className="btn-ghost btn-sm" onClick={() => handleApprove(tx._id)}>Approve</button>
-                              <button className="btn-danger btn-sm" onClick={() => handleDelete(tx._id)}>Delete</button>
                             </div>
                           ) : (
                             <button className="btn-danger btn-sm" onClick={() => handleDelete(tx._id)}>Delete</button>

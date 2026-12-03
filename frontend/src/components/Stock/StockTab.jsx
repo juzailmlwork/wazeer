@@ -3,6 +3,38 @@ import api from '../../api/index.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { exportStockMovementPDF } from '../../utils/pdf.js';
 
+// The stock table carries eleven columns, which is more than most people want in front
+// of them at once. Each one can be hidden except the item name, which is what identifies
+// the row. The choice is a per-browser preference, so it lives in localStorage.
+const STOCK_COLUMNS = [
+  { id: 'beginningStock', label: 'Beginning Stock (kg)' },
+  { id: 'monthPurchases', label: 'Purchases (kg)' },
+  { id: 'monthSales', label: 'Sales (kg)' },
+  { id: 'purchaseValue', label: 'Purchased (Rs)' },
+  { id: 'saleValue', label: 'Sales (Rs)' },
+  { id: 'avgPurchasePrice', label: 'Avg Purchase (Rs/kg)' },
+  { id: 'avgSalePrice', label: 'Avg Sale (Rs/kg)' },
+  { id: 'remaining', label: 'Calculated Closing (kg)' },
+  { id: 'realClosing', label: 'Real Closing Stock (kg)' },
+  { id: 'difference', label: 'Difference (kg)' },
+];
+
+const COLUMN_PREF_KEY = 'stockHiddenColumns';
+
+// Storage can throw or come back empty in a private window, and an unreadable preference
+// must not take the table with it.
+function loadHiddenColumns() {
+  try {
+    const raw = localStorage.getItem(COLUMN_PREF_KEY);
+    const ids = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(ids)) return [];
+    // Drop anything that is no longer a column, so a renamed one cannot hide forever.
+    return ids.filter((id) => STOCK_COLUMNS.some((c) => c.id === id));
+  } catch {
+    return [];
+  }
+}
+
 const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June',
   'July', 'August', 'September', 'October', 'November', 'December'];
 
@@ -181,6 +213,21 @@ export default function StockTab() {
   const [reportYard, setReportYard] = useState('');
   const [showPreview, setShowPreview] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
+  const [hiddenColumns, setHiddenColumns] = useState(loadHiddenColumns);
+  const [columnsOpen, setColumnsOpen] = useState(false);
+
+  const showCol = (id) => !hiddenColumns.includes(id);
+  const toggleColumn = (id) => {
+    setHiddenColumns((prev) => {
+      const next = prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id];
+      try { localStorage.setItem(COLUMN_PREF_KEY, JSON.stringify(next)); } catch { /* preference only */ }
+      return next;
+    });
+  };
+  const showAllColumns = () => {
+    setHiddenColumns([]);
+    try { localStorage.setItem(COLUMN_PREF_KEY, '[]'); } catch { /* preference only */ }
+  };
 
   const period = useMemo(() => {
     if (reportMode === 'month') {
@@ -397,8 +444,9 @@ export default function StockTab() {
         )}
       </div>
 
-      {/* Table */}
-      <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
+      {/* Table. overflow is visible so the Columns panel can hang past the card edge;
+          the table does its own clipping inside .table-scroll. */}
+      <div className="card" style={{ padding: 0 }}>
         <div style={{ padding: '14px 20px', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <h2 style={{ fontSize: 15, fontWeight: 600 }}>{MONTH_NAMES[month]} {year}</h2>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
@@ -406,6 +454,67 @@ export default function StockTab() {
               <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>Click "Real Closing Stock" cell to set</span>
             )}
             <span style={{ color: 'var(--text-muted)', fontSize: 13 }}>{stockData.length} items</span>
+
+            <div style={{ position: 'relative' }}>
+              <button
+                className="btn-ghost btn-sm"
+                aria-expanded={columnsOpen}
+                onClick={() => setColumnsOpen((v) => !v)}
+              >
+                Columns{hiddenColumns.length ? ` (${STOCK_COLUMNS.length - hiddenColumns.length}/${STOCK_COLUMNS.length})` : ''} ▾
+              </button>
+              {columnsOpen && (
+                <>
+                  {/* Clicking anywhere else closes the panel, the way the nav overflow
+                      menu already behaves. */}
+                  <div
+                    onClick={() => setColumnsOpen(false)}
+                    style={{ position: 'fixed', inset: 0, zIndex: 10 }}
+                  />
+                  <div
+                    className="card"
+                    style={{
+                      position: 'absolute', right: 0, top: '100%', marginTop: 6, zIndex: 11,
+                      width: 240, padding: '10px 0', boxShadow: 'var(--shadow-md)', textAlign: 'left',
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0 14px 8px' }}>
+                      <span style={{ fontSize: 11, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-muted)' }}>
+                        Show columns
+                      </span>
+                      <button
+                        className="btn-ghost btn-sm"
+                        disabled={hiddenColumns.length === 0}
+                        onClick={showAllColumns}
+                        style={{ padding: '2px 6px', fontSize: 12 }}
+                      >
+                        Show all
+                      </button>
+                    </div>
+                    {STOCK_COLUMNS.map((c) => (
+                      <label
+                        key={c.id}
+                        style={{
+                          display: 'flex', alignItems: 'center', gap: 8, padding: '6px 14px',
+                          fontSize: 13, fontWeight: 400, cursor: 'pointer', marginBottom: 0,
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={showCol(c.id)}
+                          onChange={() => toggleColumn(c.id)}
+                          style={{ width: 'auto', margin: 0 }}
+                        />
+                        {c.label}
+                      </label>
+                    ))}
+                    <p style={{ fontSize: 11, color: 'var(--text-muted)', padding: '8px 14px 0', margin: 0 }}>
+                      Item is always shown. Your choice is remembered on this device.
+                    </p>
+                  </div>
+                </>
+              )}
+            </div>
           </div>
         </div>
 
@@ -414,133 +523,147 @@ export default function StockTab() {
         ) : stockData.length === 0 ? (
           <div className="empty-state">No stock data for this period.</div>
         ) : (
-          <table>
-            <thead>
-              <tr>
-                <th>Item</th>
-                <th style={{ textAlign: 'right' }}>Beginning Stock (kg)</th>
-                <th style={{ textAlign: 'right' }}>Purchases (kg)</th>
-                <th style={{ textAlign: 'right' }}>Sales (kg)</th>
-                <th style={{ textAlign: 'right' }}>Purchased (Rs)</th>
-                <th style={{ textAlign: 'right' }}>Sales (Rs)</th>
-                <th style={{ textAlign: 'right' }}>Avg Purchase (Rs/kg)</th>
-                <th style={{ textAlign: 'right' }}>Avg Sale (Rs/kg)</th>
-                <th style={{ textAlign: 'right' }}>Calculated Closing (kg)</th>
-                <th style={{ textAlign: 'right' }}>Real Closing Stock (kg)</th>
-                <th style={{ textAlign: 'right' }}>Difference (kg)</th>
-              </tr>
-            </thead>
-            <tbody>
-              {stockData.map((row) => (
-                <tr key={row.name} style={row.untouched ? { color: 'var(--text-muted)' } : undefined}>
-                  <td style={{ fontWeight: row.untouched ? 400 : 500 }}>{row.name}</td>
-                  <td style={{ textAlign: 'right', color: 'var(--text-muted)' }}>{fmt(row.beginningStock)}</td>
-                  <td style={{ textAlign: 'right', color: '#15803d', fontWeight: 500 }}>{fmt(row.monthPurchases)}</td>
-                  <td style={{ textAlign: 'right', color: '#dc2626', fontWeight: 500 }}>{fmt(row.monthSales)}</td>
-                  <td style={{ textAlign: 'right', color: '#15803d' }}>
-                    {row.monthPurchases ? fmt(row.purchaseValue) : <span style={{ color: 'var(--text-muted)' }}>—</span>}
-                  </td>
-                  <td style={{ textAlign: 'right', color: '#dc2626' }}>
-                    {row.monthSales ? fmt(row.saleValue) : <span style={{ color: 'var(--text-muted)' }}>—</span>}
-                  </td>
-                  <td style={{ textAlign: 'right', color: 'var(--text-muted)' }}>
-                    {row.avgPurchasePrice !== null ? fmt(row.avgPurchasePrice) : '—'}
-                  </td>
-                  <td style={{ textAlign: 'right', color: 'var(--text-muted)' }}>
-                    {row.avgSalePrice !== null ? fmt(row.avgSalePrice) : '—'}
-                  </td>
-                  <td style={{ textAlign: 'right', fontWeight: 700, color: row.remaining >= 0 ? 'var(--primary-dark)' : '#dc2626' }}>
-                    {fmt(row.remaining)}
-                  </td>
-                  <td style={{ textAlign: 'right', padding: '8px 16px' }}>
-                    {isSuperAdmin ? (
-                      editing?.name === row.name ? (
-                        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 4 }}>
-                          <input
-                            ref={inputRef}
-                            type="number"
-                            min="0"
-                            step="0.01"
-                            value={editing.value}
-                            onChange={(e) => setEditing({ ...editing, value: e.target.value })}
-                            onKeyDown={handleKeyDown}
-                            onBlur={handleSaveClosing}
-                            style={{ width: 110, marginBottom: 0, textAlign: 'right' }}
-                            disabled={saving}
-                          />
-                        </div>
-                      ) : (
-                        <div
-                          onClick={() => handleStartEdit(row.name, row.realClosing)}
-                          style={{
-                            cursor: 'pointer',
-                            fontWeight: 700,
-                            color: row.realClosing !== undefined ? '#0891b2' : 'var(--text-muted)',
-                            borderBottom: '1px dashed var(--border)',
-                            display: 'inline-block',
-                            minWidth: 60,
-                          }}
-                        >
-                          {row.realClosing !== undefined ? fmt(row.realClosing) : '—'}
-                        </div>
-                      )
-                    ) : (
-                      <span style={{ fontWeight: 700, color: row.realClosing !== undefined ? '#0891b2' : 'var(--text-muted)' }}>
-                        {row.realClosing !== undefined ? fmt(row.realClosing) : '—'}
-                      </span>
-                    )}
-                  </td>
-                  <td style={{ textAlign: 'right', fontWeight: 700, padding: '8px 16px' }}>
-                    {row.realClosing !== undefined ? (() => {
-                      const diff = row.realClosing - row.remaining;
-                      return (
-                        <span style={{ color: diff === 0 ? 'var(--text-muted)' : diff > 0 ? '#15803d' : '#dc2626' }}>
-                          {diff > 0 ? '+' : ''}{fmt(diff)}
-                        </span>
-                      );
-                    })() : (
-                      <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}>—</span>
-                    )}
-                  </td>
+          <div className="table-scroll">
+            {/* Its own scroll box, so the header can stick while rows move under it. */}
+            <table>
+              <thead>
+                <tr>
+                  <th>Item</th>
+                  {STOCK_COLUMNS.filter((c) => showCol(c.id)).map((c) => (
+                    <th key={c.id} style={{ textAlign: 'right' }}>{c.label}</th>
+                  ))}
                 </tr>
-              ))}
-            </tbody>
-            <tfoot>
-              <tr style={{ background: '#f8fafc' }}>
-                <td style={{ fontWeight: 600, padding: '10px 16px' }}>Total</td>
-                <td style={{ textAlign: 'right', fontWeight: 700, padding: '10px 16px', color: 'var(--text-muted)' }}>
-                  {fmt(stockData.reduce((s, r) => s + r.beginningStock, 0))}
-                </td>
-                <td style={{ textAlign: 'right', fontWeight: 700, padding: '10px 16px', color: '#15803d' }}>
-                  {fmt(stockData.reduce((s, r) => s + r.monthPurchases, 0))}
-                </td>
-                <td style={{ textAlign: 'right', fontWeight: 700, padding: '10px 16px', color: '#dc2626' }}>
-                  {fmt(stockData.reduce((s, r) => s + r.monthSales, 0))}
-                </td>
-                <td style={{ textAlign: 'right', fontWeight: 700, padding: '10px 16px', color: '#15803d' }}>
-                  {fmt(stockData.reduce((s, r) => s + r.purchaseValue, 0))}
-                </td>
-                <td style={{ textAlign: 'right', fontWeight: 700, padding: '10px 16px', color: '#dc2626' }}>
-                  {fmt(stockData.reduce((s, r) => s + r.saleValue, 0))}
-                </td>
-                {/* A blended rate over every item would be meaningless, so the total row
-                    leaves the two average columns empty rather than inventing a figure. */}
-                <td style={{ textAlign: 'right', padding: '10px 16px', color: 'var(--text-muted)' }}>—</td>
-                <td style={{ textAlign: 'right', padding: '10px 16px', color: 'var(--text-muted)' }}>—</td>
-                <td style={{ textAlign: 'right', fontWeight: 700, padding: '10px 16px', color: 'var(--primary-dark)' }}>
-                  {fmt(stockData.reduce((s, r) => s + r.remaining, 0))}
-                </td>
-                <td style={{ textAlign: 'right', fontWeight: 700, padding: '10px 16px', color: '#0891b2' }}>
-                  {stockData.some((r) => r.realClosing !== undefined)
-                    ? fmt(stockData.reduce((s, r) => s + (r.realClosing ?? 0), 0))
-                    : '—'}
-                </td>
-                <td style={{ textAlign: 'right', fontWeight: 700, padding: '10px 16px' }}>
-                  <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}>—</span>
-                </td>
-              </tr>
-            </tfoot>
-          </table>
+              </thead>
+              <tbody>
+                {stockData.map((row) => (
+                  <tr key={row.name} style={row.untouched ? { color: 'var(--text-muted)' } : undefined}>
+                    <td style={{ fontWeight: row.untouched ? 400 : 500 }}>{row.name}</td>
+                    {showCol('beginningStock') && (
+                      <td style={{ textAlign: 'right', color: 'var(--text-muted)' }}>{fmt(row.beginningStock)}</td>
+                    )}
+                    {showCol('monthPurchases') && (
+                      <td style={{ textAlign: 'right', color: '#15803d', fontWeight: 500 }}>{fmt(row.monthPurchases)}</td>
+                    )}
+                    {showCol('monthSales') && (
+                      <td style={{ textAlign: 'right', color: '#dc2626', fontWeight: 500 }}>{fmt(row.monthSales)}</td>
+                    )}
+                    {showCol('purchaseValue') && (
+                    <td style={{ textAlign: 'right', color: '#15803d' }}>
+                      {row.monthPurchases ? fmt(row.purchaseValue) : <span style={{ color: 'var(--text-muted)' }}>—</span>}
+                    </td>
+                    )}
+                    {showCol('saleValue') && (
+                    <td style={{ textAlign: 'right', color: '#dc2626' }}>
+                      {row.monthSales ? fmt(row.saleValue) : <span style={{ color: 'var(--text-muted)' }}>—</span>}
+                    </td>
+                    )}
+                    {showCol('avgPurchasePrice') && (
+                    <td style={{ textAlign: 'right', color: 'var(--text-muted)' }}>
+                      {row.avgPurchasePrice !== null ? fmt(row.avgPurchasePrice) : '—'}
+                    </td>
+                    )}
+                    {showCol('avgSalePrice') && (
+                    <td style={{ textAlign: 'right', color: 'var(--text-muted)' }}>
+                      {row.avgSalePrice !== null ? fmt(row.avgSalePrice) : '—'}
+                    </td>
+                    )}
+                    {showCol('remaining') && (
+                    <td style={{ textAlign: 'right', fontWeight: 700, color: row.remaining >= 0 ? 'var(--primary-dark)' : '#dc2626' }}>
+                      {fmt(row.remaining)}
+                    </td>
+                    )}
+                    {showCol('realClosing') && (
+                    <td style={{ textAlign: 'right', padding: '8px 16px' }}>
+                      {isSuperAdmin ? (
+                        editing?.name === row.name ? (
+                          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 4 }}>
+                            <input
+                              ref={inputRef}
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              value={editing.value}
+                              onChange={(e) => setEditing({ ...editing, value: e.target.value })}
+                              onKeyDown={handleKeyDown}
+                              onBlur={handleSaveClosing}
+                              style={{ width: 110, marginBottom: 0, textAlign: 'right' }}
+                              disabled={saving}
+                            />
+                          </div>
+                        ) : (
+                          <div
+                            onClick={() => handleStartEdit(row.name, row.realClosing)}
+                            style={{
+                              cursor: 'pointer',
+                              fontWeight: 700,
+                              color: row.realClosing !== undefined ? '#0891b2' : 'var(--text-muted)',
+                              borderBottom: '1px dashed var(--border)',
+                              display: 'inline-block',
+                              minWidth: 60,
+                            }}
+                          >
+                            {row.realClosing !== undefined ? fmt(row.realClosing) : '—'}
+                          </div>
+                        )
+                      ) : (
+                        <span style={{ fontWeight: 700, color: row.realClosing !== undefined ? '#0891b2' : 'var(--text-muted)' }}>
+                          {row.realClosing !== undefined ? fmt(row.realClosing) : '—'}
+                        </span>
+                      )}
+                    </td>
+                    )}
+                    {showCol('difference') && (
+                    <td style={{ textAlign: 'right', fontWeight: 700, padding: '8px 16px' }}>
+                      {row.realClosing !== undefined ? (() => {
+                        const diff = row.realClosing - row.remaining;
+                        return (
+                          <span style={{ color: diff === 0 ? 'var(--text-muted)' : diff > 0 ? '#15803d' : '#dc2626' }}>
+                            {diff > 0 ? '+' : ''}{fmt(diff)}
+                          </span>
+                        );
+                      })() : (
+                        <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}>—</span>
+                      )}
+                    </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr style={{ background: '#f8fafc' }}>
+                  <td style={{ fontWeight: 600, padding: '10px 16px' }}>Total</td>
+                  {/* Driven off the same column list as the header, so a hidden column
+                      cannot leave the totals row one cell out of step. The two averages
+                      stay blank: a blended rate across different items means nothing. */}
+                  {STOCK_COLUMNS.filter((c) => showCol(c.id)).map((c) => {
+                    const cell = (value, color) => (
+                      <td key={c.id} style={{ textAlign: 'right', fontWeight: 700, padding: '10px 16px', color }}>{value}</td>
+                    );
+                    const sum = (pick) => fmt(stockData.reduce((s, r) => s + pick(r), 0));
+                    switch (c.id) {
+                      case 'beginningStock': return cell(sum((r) => r.beginningStock), 'var(--text-muted)');
+                      case 'monthPurchases': return cell(sum((r) => r.monthPurchases), '#15803d');
+                      case 'monthSales': return cell(sum((r) => r.monthSales), '#dc2626');
+                      case 'purchaseValue': return cell(sum((r) => r.purchaseValue), '#15803d');
+                      case 'saleValue': return cell(sum((r) => r.saleValue), '#dc2626');
+                      case 'remaining': return cell(sum((r) => r.remaining), 'var(--primary-dark)');
+                      case 'realClosing':
+                        return cell(
+                          stockData.some((r) => r.realClosing !== undefined)
+                            ? sum((r) => r.realClosing ?? 0)
+                            : '—',
+                          '#0891b2'
+                        );
+                      default:
+                        return (
+                          <td key={c.id} style={{ textAlign: 'right', padding: '10px 16px', color: 'var(--text-muted)' }}>—</td>
+                        );
+                    }
+                  })}
+                </tr>
+              </tfoot>
+            </table>
+          </div>
         )}
       </div>
     </div>

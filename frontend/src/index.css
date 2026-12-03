@@ -378,3 +378,24 @@ tr:hover td { background: #f8fafc; }
 @media (display-mode: standalone) {
   body { overscroll-behavior-y: none; }
 }
+
+/* The stock table is long and eleven columns wide, so the header row stays put while
+   the rows scroll under it. Sticky positioning needs a scrolling ancestor that does not
+   clip, which is why the table gets its own container rather than relying on the page. */
+.table-scroll {
+  overflow: auto;
+  max-height: 70vh;
+  /* The card no longer clips its children, so the scroll box takes over rounding the
+     bottom corners the table would otherwise square off. */
+  border-bottom-left-radius: inherit;
+  border-bottom-right-radius: inherit;
+}
+
+.table-scroll thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  /* th is transparent by default; without an explicit background the rows would show
+     through it as they pass underneath. */
+  background: var(--bg);
+}
