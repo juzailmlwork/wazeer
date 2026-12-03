@@ -95,25 +95,40 @@ export default function StockTab() {
     const prevSales = {};
     const thisSales = {};
 
+    // Money is tracked beside weight so the table can show what a month's movement was
+    // worth, and the average rate actually achieved rather than any list price.
+    const thisPurchaseValue = {};
+    const thisSaleValue = {};
+
     for (const tx of transactions) {
       if (!counted(tx)) continue;
       const d = new Date(tx.createdAt);
-      const bucket = d < monthStart ? prevPurchases : d < monthEnd ? thisPurchases : null;
+      const inMonth = d >= monthStart && d < monthEnd;
+      const bucket = d < monthStart ? prevPurchases : inMonth ? thisPurchases : null;
       if (!bucket) continue;
       for (const item of tx.items) {
         if (!item.materialName) continue;
         bucket[item.materialName] = (bucket[item.materialName] || 0) + (item.weight || 0);
+        if (inMonth) {
+          thisPurchaseValue[item.materialName] =
+            (thisPurchaseValue[item.materialName] || 0) + (item.totalPrice || 0);
+        }
       }
     }
 
     for (const s of sales) {
       if (!counted(s)) continue;
       const d = new Date(s.createdAt);
-      const bucket = d < monthStart ? prevSales : d < monthEnd ? thisSales : null;
+      const inMonth = d >= monthStart && d < monthEnd;
+      const bucket = d < monthStart ? prevSales : inMonth ? thisSales : null;
       if (!bucket) continue;
       for (const item of s.items) {
         if (!item.materialName) continue;
         bucket[item.materialName] = (bucket[item.materialName] || 0) + (item.weight || 0);
+        if (inMonth) {
+          thisSaleValue[item.materialName] =
+            (thisSaleValue[item.materialName] || 0) + (item.totalPrice || 0);
+        }
       }
     }
 
@@ -139,8 +154,18 @@ export default function StockTab() {
       const remaining = beginningStock + monthPurchases - monthSales;
       const realClosing = closingStocks[name]; // undefined if not set yet
 
+      const purchaseValue = thisPurchaseValue[name] || 0;
+      const saleValue = thisSaleValue[name] || 0;
+      // Averages come from the money and weight actually recorded, so they reflect what
+      // was paid and received rather than the item's configured price.
+      const avgPurchasePrice = monthPurchases > 0 ? purchaseValue / monthPurchases : null;
+      const avgSalePrice = monthSales > 0 ? saleValue / monthSales : null;
+
       const untouched = !beginningStock && !monthPurchases && !monthSales && realClosing === undefined;
-      return { name, beginningStock, monthPurchases, monthSales, remaining, realClosing, untouched };
+      return {
+        name, beginningStock, monthPurchases, monthSales, remaining, realClosing, untouched,
+        purchaseValue, saleValue, avgPurchasePrice, avgSalePrice,
+      };
     });
   }, [transactions, sales, materials, month, year, closingStocks, prevClosingStocks]);
 
@@ -396,6 +421,10 @@ export default function StockTab() {
                 <th style={{ textAlign: 'right' }}>Beginning Stock (kg)</th>
                 <th style={{ textAlign: 'right' }}>Purchases (kg)</th>
                 <th style={{ textAlign: 'right' }}>Sales (kg)</th>
+                <th style={{ textAlign: 'right' }}>Purchased (Rs)</th>
+                <th style={{ textAlign: 'right' }}>Sales (Rs)</th>
+                <th style={{ textAlign: 'right' }}>Avg Purchase (Rs/kg)</th>
+                <th style={{ textAlign: 'right' }}>Avg Sale (Rs/kg)</th>
                 <th style={{ textAlign: 'right' }}>Calculated Closing (kg)</th>
                 <th style={{ textAlign: 'right' }}>Real Closing Stock (kg)</th>
                 <th style={{ textAlign: 'right' }}>Difference (kg)</th>
@@ -408,6 +437,18 @@ export default function StockTab() {
                   <td style={{ textAlign: 'right', color: 'var(--text-muted)' }}>{fmt(row.beginningStock)}</td>
                   <td style={{ textAlign: 'right', color: '#15803d', fontWeight: 500 }}>{fmt(row.monthPurchases)}</td>
                   <td style={{ textAlign: 'right', color: '#dc2626', fontWeight: 500 }}>{fmt(row.monthSales)}</td>
+                  <td style={{ textAlign: 'right', color: '#15803d' }}>
+                    {row.monthPurchases ? fmt(row.purchaseValue) : <span style={{ color: 'var(--text-muted)' }}>—</span>}
+                  </td>
+                  <td style={{ textAlign: 'right', color: '#dc2626' }}>
+                    {row.monthSales ? fmt(row.saleValue) : <span style={{ color: 'var(--text-muted)' }}>—</span>}
+                  </td>
+                  <td style={{ textAlign: 'right', color: 'var(--text-muted)' }}>
+                    {row.avgPurchasePrice !== null ? fmt(row.avgPurchasePrice) : '—'}
+                  </td>
+                  <td style={{ textAlign: 'right', color: 'var(--text-muted)' }}>
+                    {row.avgSalePrice !== null ? fmt(row.avgSalePrice) : '—'}
+                  </td>
                   <td style={{ textAlign: 'right', fontWeight: 700, color: row.remaining >= 0 ? 'var(--primary-dark)' : '#dc2626' }}>
                     {fmt(row.remaining)}
                   </td>
@@ -476,6 +517,16 @@ export default function StockTab() {
                 <td style={{ textAlign: 'right', fontWeight: 700, padding: '10px 16px', color: '#dc2626' }}>
                   {fmt(stockData.reduce((s, r) => s + r.monthSales, 0))}
                 </td>
+                <td style={{ textAlign: 'right', fontWeight: 700, padding: '10px 16px', color: '#15803d' }}>
+                  {fmt(stockData.reduce((s, r) => s + r.purchaseValue, 0))}
+                </td>
+                <td style={{ textAlign: 'right', fontWeight: 700, padding: '10px 16px', color: '#dc2626' }}>
+                  {fmt(stockData.reduce((s, r) => s + r.saleValue, 0))}
+                </td>
+                {/* A blended rate over every item would be meaningless, so the total row
+                    leaves the two average columns empty rather than inventing a figure. */}
+                <td style={{ textAlign: 'right', padding: '10px 16px', color: 'var(--text-muted)' }}>—</td>
+                <td style={{ textAlign: 'right', padding: '10px 16px', color: 'var(--text-muted)' }}>—</td>
                 <td style={{ textAlign: 'right', fontWeight: 700, padding: '10px 16px', color: 'var(--primary-dark)' }}>
                   {fmt(stockData.reduce((s, r) => s + r.remaining, 0))}
                 </td>

@@ -338,7 +338,8 @@ export default function PurchasesTab() {
             <thead>
               <tr>
                 <th style={{ width: 32 }} />
-                <th>Date</th>
+                <th>Transaction Date</th>
+                <th>Recorded Date</th>
                 <th>Items</th>
                 <th>Supplier</th>
                 <th>Yard</th>
@@ -361,11 +362,25 @@ export default function PurchasesTab() {
                       <td style={{ color: 'var(--text-muted)', fontSize: 12, paddingLeft: 16 }}>
                         {expanded[tx._id] ? '▼' : '▶'}
                       </td>
+                      {/* The transaction date is a date the user picked, with no time of day
+                          behind it — printing one only ever showed the timezone offset. The
+                          recorded date is a real instant, so it keeps its clock time. */}
                       <td style={{ whiteSpace: 'nowrap', color: 'var(--text-muted)', fontSize: 13 }}>
-                        {new Date(tx.createdAt).toLocaleDateString()}{' '}
-                        <span style={{ fontSize: 12 }}>
-                          {new Date(tx.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                        </span>
+                        {new Date(tx.createdAt).toLocaleDateString()}
+                      </td>
+                      <td style={{ whiteSpace: 'nowrap', color: 'var(--text-muted)', fontSize: 13 }}>
+                        {tx.recordedAt ? (
+                          <>
+                            {new Date(tx.recordedAt).toLocaleDateString()}{' '}
+                            <span style={{ fontSize: 12 }}>
+                              {new Date(tx.recordedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                            </span>
+                            {localDate(tx.recordedAt) !== localDate(tx.createdAt) && (
+                              <span title="Entered on a different day from the transaction date"
+                                    style={{ marginLeft: 4, color: 'var(--warning)', fontWeight: 600 }}>•</span>
+                            )}
+                          </>
+                        ) : '—'}
                       </td>
                       <td>
                         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
@@ -429,7 +444,7 @@ export default function PurchasesTab() {
 
                     {expanded[tx._id] && (
                       <tr>
-                        <td colSpan={isSuperAdmin ? 9 : 8} style={{ padding: 0, background: '#f8fafc' }}>
+                        <td colSpan={isSuperAdmin ? 10 : 9} style={{ padding: 0, background: '#f8fafc' }}>
                           <div style={{ padding: '12px 20px 12px 48px' }}>
                             <table style={{ width: '100%' }}>
                               <thead>

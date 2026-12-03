@@ -60,7 +60,7 @@ export default function SellTab() {
   }, [modal, weight]);
 
   const grandTotal = useMemo(
-    () => cart.reduce((sum, item) => sum + item.totalPrice, 0),
+    () => cart.reduce((sum, item) => sum + (Number(item.totalPrice) || 0), 0),
     [cart]
   );
 
@@ -71,10 +71,13 @@ export default function SellTab() {
 
     if (existing >= 0) {
       const updated = [...cart];
+      const mergedWeight = Number(updated[existing].weight) + Number(weight);
+      const mergedTotal = (Number(updated[existing].totalPrice) || 0) + totalPrice;
       updated[existing] = {
         ...updated[existing],
-        weight: updated[existing].weight + Number(weight),
-        totalPrice: updated[existing].totalPrice + totalPrice,
+        weight: mergedWeight,
+        totalPrice: mergedTotal,
+        pricePerKg: mergedWeight > 0 ? mergedTotal / mergedWeight : 0,
       };
       setCart(updated);
     } else {
@@ -84,7 +87,7 @@ export default function SellTab() {
           materialId: modal.material._id,
           materialName: modal.material.name,
           weight: Number(weight),
-          pricePerKg: modal.material.sellingPrice,
+          pricePerKg: Number(weight) > 0 ? totalPrice / Number(weight) : modal.material.sellingPrice,
           unit: modal.material.unit,
           totalPrice,
         },
@@ -102,11 +105,39 @@ export default function SellTab() {
     setCart((prev) => prev.filter((item) => item.materialId !== materialId));
   };
 
+  // The stored rate is derived from the two figures actually typed, so it can never
+  // contradict them. Until now editing the total left pricePerKg at the material's list
+  // price, which is why most historical line items carry a rate that does not multiply
+  // out to their own total.
+  const rateFor = (weight, totalPrice) => {
+    const w = Number(weight);
+    return w > 0 ? Number(totalPrice) / w : 0;
+  };
+
   const updateCartItemPrice = (materialId, newPrice) => {
     setCart((prev) =>
       prev.map((item) =>
-        item.materialId === materialId ? { ...item, totalPrice: Number(newPrice) } : item
+        item.materialId === materialId
+          ? { ...item, totalPrice: newPrice, pricePerKg: rateFor(item.weight, newPrice) }
+          : item
       )
+    );
+  };
+
+  // Changing a weight keeps the agreed rate and lets the total follow, which is what
+  // correcting a reading on the scale means. The total stays editable on its own after.
+  const updateCartItemWeight = (materialId, newWeight) => {
+    setCart((prev) =>
+      prev.map((item) => {
+        if (item.materialId !== materialId) return item;
+        const w = Number(newWeight);
+        const rate = Number(item.pricePerKg) || 0;
+        return {
+          ...item,
+          weight: newWeight,
+          totalPrice: w > 0 ? Number((w * rate).toFixed(2)) : 0,
+        };
+      })
     );
   };
 
@@ -119,9 +150,9 @@ export default function SellTab() {
         items: cart.map((item) => ({
           material: item.materialId,
           materialName: item.materialName,
-          weight: item.weight,
-          pricePerKg: item.pricePerKg,
-          totalPrice: item.totalPrice,
+          weight: Number(item.weight) || 0,
+          pricePerKg: Number(item.pricePerKg) || 0,
+          totalPrice: Number(item.totalPrice) || 0,
           unit: item.unit,
         })),
         customer: selectedCustomer || null,
@@ -241,13 +272,23 @@ export default function SellTab() {
                   </button>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span style={{ color: 'var(--text-muted)', fontSize: 12 }}>
-                    {item.weight} {item.unit}
-                  </span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      aria-label={`Weight of ${item.materialName}`}
+                      value={item.weight}
+                      onChange={(e) => updateCartItemWeight(item.materialId, e.target.value)}
+                      style={{ width: 72, textAlign: 'right', padding: '4px 6px', fontSize: 13 }}
+                    />
+                    <span style={{ color: 'var(--text-muted)', fontSize: 12 }}>{item.unit}</span>
+                  </div>
                   <input
                     type="number"
                     min="0"
                     step="0.01"
+                    aria-label={`Total for ${item.materialName}`}
                     value={item.totalPrice}
                     onChange={(e) => updateCartItemPrice(item.materialId, e.target.value)}
                     style={{ width: 90, textAlign: 'right', padding: '4px 8px', fontSize: 13, fontWeight: 600, color: 'var(--primary-dark)' }}
@@ -282,7 +323,7 @@ export default function SellTab() {
         </div>
 
         <div className="form-group" style={{ marginBottom: 14 }}>
-          <label>Date</label>
+          <label>Transaction Date</label>
           <input
             type="date"
             value={txDate}

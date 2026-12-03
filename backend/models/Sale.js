@@ -20,6 +20,10 @@ const saleSchema = new mongoose.Schema(
     // 'rejected' is a state, not a deletion. A rejected sale stays on the books so
     // the decision is auditable and reversible; removing it is a separate, explicit act.
     status: { type: String, enum: ['pending', 'approved', 'rejected'], default: 'pending' },
+    // createdAt carries the date of the sale itself, which the person entering it
+    // chooses and may backdate; recordedAt is when the row was actually keyed in. Keeping
+    // both is what makes a late entry visible as a late entry.
+    recordedAt: { type: Date, default: Date.now },
     approvedBy: { type: String, default: null },
     rejectedBy: { type: String, default: null },
   },

@@ -21,7 +21,10 @@ router.post('/', auth, async (req, res) => {
   try {
     const { transactionDate, ...rest } = req.body;
     const doc = { ...rest, createdBy: req.user.username, status: req.user.role === 'super_admin' ? 'approved' : 'pending', approvedBy: req.user.role === 'super_admin' ? req.user.username : null };
+    // The chosen date is the business date; the moment of entry is recorded separately
+    // so a row keyed in weeks late cannot pass for one entered on the day.
     if (transactionDate) doc.createdAt = new Date(transactionDate);
+    doc.recordedAt = new Date();
     const sale = new Sale(doc);
     await sale.save();
     res.status(201).json(sale);
