@@ -29,8 +29,8 @@ data layout and the backup format in more depth, and this document does not repe
 Versions on the current box — match the major versions, especially Node:
 
 ```
-node    v20.20.1        (via nvm, at /root/.nvm/versions/node/v20.20.1/bin/node)
-npm     10.8.2
+node    v26.14.0        (via nvm, at /root/.nvm/versions/node/v26.14.0/bin/node)
+npm     11.21.3
 pm2     6.0.14
 docker  29.8.0 / compose v5.5.1
 nginx   1.24.0 (Ubuntu)
@@ -68,11 +68,12 @@ apt install -y nginx rsync curl git
 snap install --classic certbot
 ln -sf /snap/bin/certbot /usr/bin/certbot
 
-# Node 20 via nvm, as root (cron depends on the exact path — see §6)
+# Node 26 via nvm, as root. pm2 (ecosystem.config.js) and cron both use its absolute path,
+# so it does not have to be nvm's default — see §6.
 curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.1/install.sh | bash
 source ~/.nvm/nvm.sh
-nvm install 20.20.1
-nvm alias default 20.20.1
+nvm install 26.14.0
+nvm alias default 26.14.0
 
 npm install -g pm2
 
@@ -80,14 +81,14 @@ npm install -g pm2
 curl -fsSL https://get.docker.com | sh
 ```
 
-Check that `node -v` prints `v20.20.1` and note the absolute path:
+Check that `node -v` prints `v26.14.0` and note the absolute path:
 
 ```bash
-which node      # expect /root/.nvm/versions/node/v20.20.1/bin/node
+which node      # expect /root/.nvm/versions/node/v26.14.0/bin/node
 ```
 
-If the patch version differs, §6's crontab lines must use *your* path, not the one quoted
-in this document.
+If the version differs, `NODE_BIN` in `ecosystem.config.js` and §6's crontab lines must use
+*your* path, not the one quoted in this document.
 
 ---
 
@@ -254,9 +255,9 @@ Add them with `crontab -e`:
 ```cron
 # Wazeer (FWR Recyclers) nightly backup -> s3://pd-lifeos-backup/wazeer-backup/
 # 18:20 UTC is 23:50 Asia/Colombo
-20 18 * * * cd /root/jusail/wazeer/backend && /root/.nvm/versions/node/v20.20.1/bin/node scripts/run-cloud-backup.js >> /var/log/wazeer-backup.log 2>&1
+20 18 * * * cd /root/jusail/wazeer/backend && /root/.nvm/versions/node/v26.14.0/bin/node scripts/run-cloud-backup.js >> /var/log/wazeer-backup.log 2>&1
 # Freshness watchdog, 01:40 UTC / 07:10 Colombo
-40 1 * * * cd /root/jusail/wazeer/backend && /root/.nvm/versions/node/v20.20.1/bin/node scripts/check-cloud-backup.js --quiet >> /var/log/wazeer-backup.log 2>&1
+40 1 * * * cd /root/jusail/wazeer/backend && /root/.nvm/versions/node/v26.14.0/bin/node scripts/check-cloud-backup.js --quiet >> /var/log/wazeer-backup.log 2>&1
 ```
 
 > **Remove these from the old server's crontab at cutover.** Both machines write to the same

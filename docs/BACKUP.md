@@ -102,9 +102,10 @@ visible in `crontab -l`. `scripts/run-cloud-backup.js` reuses the app's own back
 scheduled backup and a Settings click produce byte-identical archives.
 
 **`node` is pinned to an absolute path** in the crontab
-(`/root/.nvm/versions/node/v20.20.1/bin/node`). cron's default `PATH` finds `/usr/bin/node`,
-which is **v18.19.1**, while pm2 runs the backend on nvm's **v20.20.1**. Pinning keeps the
-backup on the same runtime as the app. **If node is ever upgraded, update these two cron lines.**
+(`/root/.nvm/versions/node/v26.14.0/bin/node`). cron's default `PATH` finds `/usr/bin/node`,
+which is **v18.19.1**, while pm2 runs the backend on nvm's **v26.14.0** (see
+`ecosystem.config.js`). Pinning keeps the backup on the same runtime as the app. **If node is
+ever upgraded, update these two cron lines along with `ecosystem.config.js`.**
 
 Exit codes: `0` success, `1` failure, `2` remote storage not configured. Every non-zero exit
 sends an SMS first.
@@ -263,8 +264,10 @@ Start only one backend at a time against an empty database: they race to seed th
 - **Restores through the public site are capped at 100 MB.** fwr.limecodelabs.com's nginx has
   `client_max_body_size 100M`. Raise it in `/etc/nginx/sites-enabled/fwr` once backups grow near
   that.
-- **Upgrade Node before 2027.** AWS SDK releases after January 2027 require Node ≥ 22; the server
-  runs Node 20.
+- **Node.** AWS SDK releases after January 2027 require Node ≥ 22. Done on 10 Dec 2026: the
+  app, the frontend and both cron jobs moved from Node 20 to **Node 26.14.0** (LTS "Lithium",
+  supported to about April 2029), after a backup/restore round trip and a remote-storage read
+  were tested on it.
 - **A backup is not a point-in-time snapshot.** There are no MongoDB transactions (the local
   Mongo is standalone), so a backup taken while people are writing can be a few seconds
   inconsistent across collections. At 23:50 the plant is closed, which is most of why that hour
