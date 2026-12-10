@@ -31,7 +31,7 @@ const TABS = [
   { id: 'suppliers', label: '🏭 Suppliers' },
   { id: 'customers', label: '👥 Customers' },
   { id: 'salary', label: '💼 Salary' },
-  { id: 'stock', label: '📦 Stock' },
+  { id: 'stock', label: '📦 Stock', superAdminOnly: true },
   { id: 'files', label: '🗂️ Files' },
   { id: 'payable', label: '🧾 Payable' },
   { id: 'receivable', label: '📥 Receivable' },
@@ -234,7 +234,7 @@ export default function Layout() {
         {activeTab === 'expenses' && <ExpensesTab />}
         {activeTab === 'income' && <IncomeTab />}
         {activeTab === 'salary' && <SalaryTab />}
-        {activeTab === 'stock' && <StockTab />}
+        {activeTab === 'stock' && isSuperAdmin && <StockTab />}
         {activeTab === 'files' && <FilesTab />}
         {activeTab === 'payable' && <LedgerTab key="payable" ledger="payable" />}
         {activeTab === 'receivable' && <LedgerTab key="receivable" ledger="receivable" />}
