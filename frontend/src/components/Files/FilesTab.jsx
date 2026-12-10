@@ -3,9 +3,16 @@ import api from '../../api/index.js';
 import useIsNarrow from '../../hooks/useIsNarrow.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 
-const ACCEPT = 'image/jpeg,image/png,image/webp,image/gif,application/pdf';
+const DOC = 'application/msword';
+const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+// The extensions are listed as well as the types because a phone often does not know
+// Word's type, and would otherwise grey out .docx files in the picker.
+const ACCEPT = `image/jpeg,image/png,image/webp,image/gif,application/pdf,${DOC},${DOCX},.doc,.docx`;
 const ROOT = 'root';
 const isImage = (f) => f.mimeType.startsWith('image/');
+const isPdf = (f) => f.mimeType === 'application/pdf';
+// Picked files (not yet uploaded) carry `name` and `type`; stored ones carry `mimeType`.
+const isWord = (f) => [DOC, DOCX].includes(f.mimeType ?? f.type) || /\.docx?$/i.test(f.originalName ?? f.name ?? '');
 
 const fmtSize = (bytes) =>
   bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
@@ -67,14 +74,15 @@ function SearchGlyph({ size = 16 }) {
   );
 }
 
-function PdfGlyph({ size = 40 }) {
+// A document icon labelled with its kind: red for PDF, blue for Word.
+function DocGlyph({ size = 40, word = false }) {
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4, color: '#dc2626' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4, color: word ? '#2563eb' : '#dc2626' }}>
       <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
         <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
         <path d="M14 2v6h6" />
       </svg>
-      <span style={{ fontSize: 10, fontWeight: 700, letterSpacing: '0.08em' }}>PDF</span>
+      <span style={{ fontSize: 10, fontWeight: 700, letterSpacing: '0.08em' }}>{word ? 'DOC' : 'PDF'}</span>
     </div>
   );
 }
@@ -83,18 +91,28 @@ function Thumb({ file, style }) {
   const [ref, url] = useAuthBlob(file._id, isImage(file));
   return (
     <div ref={ref} style={{ background: 'var(--bg)', display: 'flex', alignItems: 'center', justifyContent: 'center', ...style }}>
-      {!isImage(file) ? <PdfGlyph />
+      {!isImage(file) ? <DocGlyph word={isWord(file)} />
         : url ? <img src={url} alt={file.name} style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }} />
         : <span style={{ color: 'var(--text-muted)', fontSize: 12 }}>Loading…</span>}
     </div>
   );
 }
 
-function Preview({ file }) {
-  const [ref, url] = useAuthBlob(file._id);
+function Preview({ file, onDownload }) {
+  // A browser can show an image or a PDF itself, but not a Word document, so for anything
+  // else there is no point fetching it here: offer the download instead of an empty frame.
+  const viewable = isImage(file) || isPdf(file);
+  const [ref, url] = useAuthBlob(file._id, viewable);
   return (
     <div ref={ref} style={{ background: 'var(--bg)', borderRadius: 6, minHeight: 320, display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }}>
-      {!url ? <span style={{ color: 'var(--text-muted)', fontSize: 13 }}>Loading…</span>
+      {!viewable ? (
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12, padding: 24, textAlign: 'center' }}>
+          <DocGlyph size={56} word={isWord(file)} />
+          <span style={{ color: 'var(--text-muted)', fontSize: 13 }}>Preview isn't available for this kind of file.</span>
+          <button className="btn-primary btn-sm" onClick={onDownload}>⬇ Download to open</button>
+        </div>
+      )
+        : !url ? <span style={{ color: 'var(--text-muted)', fontSize: 13 }}>Loading…</span>
         : isImage(file) ? <img src={url} alt={file.name} style={{ maxWidth: '100%', maxHeight: 'calc(100vh - 140px)', objectFit: 'contain' }} />
         : <iframe src={url} title={file.name} style={{ width: '100%', height: 'calc(100vh - 160px)', minHeight: 320, border: 'none' }} />}
     </div>
@@ -253,14 +271,14 @@ export default function FilesTab() {
       <form onSubmit={handleUpload}>
             <div className="form-group" style={{ marginBottom: 12 }}>
               <input ref={fileInputRef} type="file" accept={ACCEPT} multiple onChange={(e) => setPicked(Array.from(e.target.files || []))} />
-              <p style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>Photos or PDFs · up to 15 MB each · 20 at a time</p>
+              <p style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>Photos, PDFs or Word documents · up to 15 MB each · 20 at a time</p>
             </div>
 
             {picked.length > 0 && (
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(110px, 1fr))', gap: 6, marginBottom: 12 }}>
                 {picked.map((f, i) => (
                   <div key={`${f.name}-${i}`} title={f.name} style={{ aspectRatio: '1', borderRadius: 6, overflow: 'hidden', background: 'var(--bg)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                    {previews[i] ? <img src={previews[i]} alt={f.name} style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : <PdfGlyph size={22} />}
+                    {previews[i] ? <img src={previews[i]} alt={f.name} style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : <DocGlyph size={22} word={isWord(f)} />}
                   </div>
                 ))}
               </div>
@@ -498,7 +516,7 @@ function FileModal({ file, folders, labelOf, canDelete, onClose, onChanged }) {
     >
       <div className="card" style={{ width: '100%', maxWidth: 1040, maxHeight: '100%', display: 'grid', gridTemplateColumns: '1fr 300px', gap: 20, padding: 20, overflow: 'auto' }}
       data-split-dialog>
-        <Preview file={file} />
+        <Preview file={file} onDownload={download} />
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12, overflowY: 'auto' }}>
           <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
             <button className="btn-ghost btn-sm" onClick={onClose}>Close</button>

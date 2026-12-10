@@ -14,24 +14,44 @@ const { UPLOAD_DIR } = require('../config/paths');
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 
 // SVG is deliberately excluded: it can carry script and we serve files inline.
+const DOC = 'application/msword';
+const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 const EXTENSIONS = {
   'image/jpeg': '.jpg',
   'image/png': '.png',
   'image/webp': '.webp',
   'image/gif': '.gif',
   'application/pdf': '.pdf',
+  [DOC]: '.doc',
+  [DOCX]: '.docx',
 };
-const KINDS = 'a JPG, PNG, WEBP, GIF or PDF';
+const KINDS = 'an image (JPG, PNG, WEBP, GIF), a PDF or a Word document';
+
+// Browsers often don't know Word's type: phones, and machines without Office, send a .docx
+// as application/octet-stream or with no type at all. Only for those vague types, the
+// extension decides, and the file is then stored under its proper type so it is served as
+// what it is. A file that does declare a specific type must be one we accept.
+const VAGUE_TYPES = new Set(['', 'application/octet-stream', 'application/zip', 'application/x-zip-compressed']);
+const BY_EXTENSION = { '.doc': DOC, '.docx': DOCX };
+const resolveType = (file) => {
+  if (EXTENSIONS[file.mimetype]) return file.mimetype;
+  if (VAGUE_TYPES.has(file.mimetype || '')) return BY_EXTENSION[path.extname(file.originalname || '').toLowerCase()] || null;
+  return null;
+};
 
 const upload = multer({
   storage: multer.diskStorage({
     destination: UPLOAD_DIR,
-    filename: (req, file, cb) => cb(null, crypto.randomBytes(16).toString('hex') + EXTENSIONS[file.mimetype]),
+    filename: (req, file, cb) => cb(null, crypto.randomBytes(16).toString('hex') + EXTENSIONS[resolveType(file)]),
   }),
   limits: { fileSize: 15 * 1024 * 1024, files: 20 },
   fileFilter: (req, file, cb) => {
-    if (EXTENSIONS[file.mimetype]) return cb(null, true);
-    cb(new Error(`${file.originalname} is not ${KINDS} file`));
+    const type = resolveType(file);
+    if (type) {
+      file.mimetype = type;
+      return cb(null, true);
+    }
+    cb(new Error(`${file.originalname} is not ${KINDS}`));
   },
 });
 
@@ -68,16 +88,16 @@ router.post('/', auth, (req, res) => {
     const uploaded = req.files || [];
     if (uploadErr) {
       await Promise.all(uploaded.map((f) => removeFromDisk(f.filename)));
-      const message = uploadErr.code === 'LIMIT_FILE_SIZE' ? 'Each image must be 15 MB or smaller'
-        : uploadErr.code === 'LIMIT_FILE_COUNT' ? 'You can upload up to 20 images at a time'
+      const message = uploadErr.code === 'LIMIT_FILE_SIZE' ? 'Each file must be 15 MB or smaller'
+        : uploadErr.code === 'LIMIT_FILE_COUNT' ? 'You can upload up to 20 files at a time'
         : uploadErr.message;
       return res.status(400).json({ message });
     }
-    if (uploaded.length === 0) return res.status(400).json({ message: 'No images uploaded' });
+    if (uploaded.length === 0) return res.status(400).json({ message: 'No files uploaded' });
 
     try {
       const folder = await resolveFolder(req.body.folder);
-      // A custom name only makes sense for a single image; batches keep their filenames.
+      // A custom name only makes sense for a single file; batches keep their filenames.
       const customName = uploaded.length === 1 ? (req.body.name || '').trim() : '';
       const docs = await File.insertMany(uploaded.map((f) => ({
         name: customName || stripExt(f.originalname),
