@@ -1,24 +1,33 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
 import api from '../../api/index.js';
 import { useAuth } from '../../context/AuthContext.jsx';
+import ApproveAllDialog from '../ApproveAllDialog.jsx';
 import { exportSalaryPDF, exportSalaryDailyPDF, exportSalaryMonthDailyPDF } from '../../utils/pdf.js';
 
 const pad = (n) => String(n).padStart(2, '0');
-const todayStr = () => {
-  const d = new Date();
+const localDate = (v) => {
+  const d = new Date(v);
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 };
+const todayStr = () => localDate(new Date());
 
-// Mirrors the backend: an end time before the start time means the shift ran past midnight.
-const hoursBetween = (start, end) => {
-  if (!start || !end || start === end) return null;
-  const toMin = (t) => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
-  let diff = toMin(end) - toMin(start);
-  if (diff < 0) diff += 24 * 60;
-  return Math.round((diff / 60) * 100) / 100;
+// Entries from before days were recorded count as the one day they are dated.
+const daysOf = (r) => r.days ?? 1;
+const fmtMoney = (n) => Number(n).toLocaleString('en-US', { minimumFractionDigits: 2 });
+// Anything without a status predates approval and was backfilled as approved.
+const statusOf = (r) => r.status || 'approved';
+// A rejected entry never happened, so it does not add to the month's totals.
+const counted = (r) => statusOf(r) !== 'rejected';
+
+const STATUS_STYLE = {
+  pending: [{ background: '#fef9c3', color: '#a16207' }, 'Pending'],
+  approved: [{ background: '#dcfce7', color: '#15803d' }, 'Approved'],
+  rejected: [{ background: 'var(--danger-light)', color: 'var(--danger)' }, 'Rejected'],
 };
-
-const fmtHours = (n) => Number(n).toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 2 });
+function StatusBadge({ record }) {
+  const [style, label] = STATUS_STYLE[statusOf(record)];
+  return <span className="badge" style={style}>{label}</span>;
+}
 
 const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June',
   'July', 'August', 'September', 'October', 'November', 'December'];
@@ -42,11 +51,32 @@ export default function SalaryTab() {
   const [month, setMonth] = useState(now.getMonth());
   const [year, setYear] = useState(now.getFullYear());
 
-  const emptyForm = () => ({ date: todayStr(), startTime: '', endTime: '', amount: '', yard: 'hospital' });
+  const emptyForm = () => ({ date: todayStr(), days: '1', amount: '', yard: 'hospital' });
   const [form, setForm] = useState(emptyForm);
-  const formHours = hoursBetween(form.startTime, form.endTime);
   const [recSaving, setRecSaving] = useState(false);
   const [recError, setRecError] = useState('');
+
+  // Confirms a save, like Buy and Sell do. One timer at a time, so a second save in quick
+  // succession is not cut short by the first one's timeout.
+  const [successMsg, setSuccessMsg] = useState('');
+  const successTimer = useRef(null);
+  const flashSuccess = (msg) => {
+    clearTimeout(successTimer.current);
+    setSuccessMsg(msg);
+    successTimer.current = setTimeout(() => setSuccessMsg(''), 3000);
+  };
+  useEffect(() => () => clearTimeout(successTimer.current), []);
+
+  // Every employee's entries waiting for approval. The table below only ever shows one
+  // employee and one month, which is exactly what would hide an entry waiting elsewhere.
+  const [pending, setPending] = useState([]);
+  const [approveAllOpen, setApproveAllOpen] = useState(false);
+  const [approvingAll, setApprovingAll] = useState(false);
+  const loadPending = () => {
+    if (!isSuperAdmin) return Promise.resolve();
+    return api.get('/salary-records', { params: { status: 'pending' } }).then(({ data }) => setPending(data)).catch(() => {});
+  };
+  useEffect(() => { loadPending(); }, [isSuperAdmin]);
 
   const [pdfMenuOpen, setPdfMenuOpen] = useState(false);
   const [pdfLoading, setPdfLoading] = useState(false);
@@ -118,14 +148,14 @@ export default function SalaryTab() {
   const handleAddRecord = async (e) => {
     e.preventDefault();
     setRecError('');
+    setSuccessMsg('');
     setRecSaving(true);
     try {
       const { data } = await api.post('/salary-records', {
         employeeId: selectedEmployee._id,
         employeeName: selectedEmployee.name,
         date: form.date,
-        startTime: form.startTime,
-        endTime: form.endTime,
+        days: form.days,
         amount: form.amount,
         yard: form.yard,
       });
@@ -134,6 +164,9 @@ export default function SalaryTab() {
         setRecords((prev) => [data, ...prev].sort((a, b) => new Date(b.date) - new Date(a.date)));
       }
       setForm(emptyForm());
+      flashSuccess(data.status === 'pending'
+        ? 'Salary entry added — waiting for a super admin to approve it.'
+        : 'Salary entry added successfully!');
     } catch (err) {
       setRecError(err.response?.data?.message || 'Failed to add record');
     } finally {
@@ -142,12 +175,49 @@ export default function SalaryTab() {
   };
 
   const handleDeleteRecord = async (id) => {
-    if (!confirm('Delete this salary record?')) return;
+    if (!confirm('Delete this salary record? This cannot be undone.')) return;
     try {
       await api.delete(`/salary-records/${id}`);
       setRecords((prev) => prev.filter((r) => r._id !== id));
+      setPending((prev) => prev.filter((r) => r._id !== id));
     } catch (err) {
       alert(err.response?.data?.message || 'Failed to delete');
+    }
+  };
+
+  // Approve and reject both answer with the updated entry, so the row is swapped in place.
+  const decide = async (id, action) => {
+    try {
+      const { data } = await api.patch(`/salary-records/${id}/${action}`);
+      setRecords((prev) => prev.map((r) => (r._id === id ? { ...r, ...data } : r)));
+      setPending((prev) => prev.filter((r) => r._id !== id));
+    } catch (err) {
+      alert(err.response?.data?.message || `Could not ${action}`);
+    }
+  };
+  const handleApprove = (id) => decide(id, 'approve');
+  // Rejecting keeps the entry, marked Rejected; it stops counting and can be approved again.
+  const handleReject = (id) => {
+    if (!confirm('Reject this salary entry? It stays on record and stops counting towards the totals.')) return;
+    decide(id, 'reject');
+  };
+
+  const approveAll = async () => {
+    setApprovingAll(true);
+    try {
+      const ids = pending.map((r) => r._id);
+      const { data } = await api.patch('/salary-records/approve-many', { ids });
+      setApproveAllOpen(false);
+      const done = new Set(ids);
+      setRecords((prev) => prev.map((r) => (done.has(r._id) && statusOf(r) === 'pending' ? { ...r, status: 'approved' } : r)));
+      await loadPending();
+      if (data.approved !== data.requested) {
+        alert(`Approved ${data.approved} of ${data.requested}. The rest had already been decided by someone else.`);
+      }
+    } catch (err) {
+      alert(err.response?.data?.message || 'Could not approve');
+    } finally {
+      setApprovingAll(false);
     }
   };
 
@@ -184,14 +254,76 @@ export default function SalaryTab() {
     exportSalaryMonthDailyPDF({ month, year, records: data, employee });
   });
 
-  const totalHours = useMemo(() => records.reduce((s, r) => s + r.hours, 0), [records]);
-  const totalAmount = useMemo(() => records.reduce((s, r) => s + r.amount, 0), [records]);
+  const totalDays = useMemo(() => records.filter(counted).reduce((s, r) => s + daysOf(r), 0), [records]);
+  const totalAmount = useMemo(() => records.filter(counted).reduce((s, r) => s + r.amount, 0), [records]);
 
   const yearOptions = [];
   for (let y = now.getFullYear(); y >= now.getFullYear() - 3; y--) yearOptions.push(y);
 
   return (
     <div style={{ maxWidth: 860, margin: '0 auto' }}>
+
+      {/* Approval queue, across every employee and month. */}
+      {isSuperAdmin && pending.length > 0 && (
+        <div className="card" style={{ marginBottom: 16, padding: 0, overflow: 'hidden', borderColor: '#fcd34d' }}>
+          <div style={{ padding: '12px 20px', background: '#fffbeb', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+            <span style={{ fontWeight: 600, fontSize: 14, color: '#a16207' }}>
+              {pending.length} salary entr{pending.length === 1 ? 'y' : 'ies'} awaiting approval
+            </span>
+            <button className="btn-primary btn-sm" onClick={() => setApproveAllOpen(true)}>
+              Approve all ({pending.length})
+            </button>
+          </div>
+          <div style={{ maxHeight: 260, overflowY: 'auto' }}>
+            <table>
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Employee</th>
+                  <th>Yard</th>
+                  <th style={{ textAlign: 'right' }}>Days</th>
+                  <th style={{ textAlign: 'right' }}>Amount</th>
+                  <th>Added By</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {pending.map((r) => (
+                  <tr key={r._id}>
+                    <td style={{ color: 'var(--text-muted)', fontSize: 13, whiteSpace: 'nowrap' }}>
+                      {new Date(`${String(r.date).slice(0, 10)}T00:00:00`).toLocaleDateString()}
+                    </td>
+                    <td>{r.employeeName}</td>
+                    <td style={{ textTransform: 'capitalize', fontSize: 13 }}>{r.yard || 'hospital'}</td>
+                    <td style={{ textAlign: 'right' }}>{daysOf(r)}</td>
+                    <td style={{ textAlign: 'right', fontWeight: 700, color: 'var(--primary-dark)' }}>{fmtMoney(r.amount)}</td>
+                    <td style={{ color: 'var(--text-muted)', fontSize: 13 }}>{r.createdBy || '—'}</td>
+                    <td style={{ whiteSpace: 'nowrap' }}>
+                      <div style={{ display: 'flex', gap: 4 }}>
+                        <button className="btn-primary btn-sm" onClick={() => handleApprove(r._id)}>Approve</button>
+                        <button className="btn-danger btn-sm" onClick={() => handleReject(r._id)}>Reject</button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {approveAllOpen && (
+        <ApproveAllDialog
+          rows={pending}
+          scope="every pending salary entry, all employees and months"
+          noun="salary record"
+          amountKey="amount"
+          labelOf={(r) => `${r.employeeName} · ${daysOf(r)} day${daysOf(r) === 1 ? '' : 's'}`}
+          busy={approvingAll}
+          onConfirm={approveAll}
+          onCancel={() => setApproveAllOpen(false)}
+        />
+      )}
 
       {/* Employee combobox */}
       <div className="card" style={{ marginBottom: 16, padding: '16px 20px' }}>
@@ -353,9 +485,9 @@ export default function SalaryTab() {
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 12, marginBottom: 16 }}>
             <div className="card" style={{ padding: '16px 20px' }}>
               <div style={{ fontSize: 22, fontWeight: 700, color: 'var(--primary-dark)' }}>
-                {fmtHours(totalHours)}
+                {totalDays}
               </div>
-              <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>Total Hours</div>
+              <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>Total Days</div>
             </div>
             <div className="card" style={{ padding: '16px 20px' }}>
               <div style={{ fontSize: 22, fontWeight: 700, color: 'var(--primary-dark)' }}>
@@ -370,6 +502,11 @@ export default function SalaryTab() {
           {/* Add entry form */}
           <div className="card" style={{ marginBottom: 16 }}>
             <h3 style={{ fontSize: 14, fontWeight: 600, marginBottom: 14 }}>Add Entry</h3>
+            {successMsg && (
+              <div style={{ background: 'var(--primary-light)', color: 'var(--primary-dark)', padding: '10px 12px', borderRadius: 8, marginBottom: 12, fontSize: 13, fontWeight: 500 }}>
+                ✓ {successMsg}
+              </div>
+            )}
             <form onSubmit={handleAddRecord}>
               <div style={{ display: 'flex', gap: 10, alignItems: 'flex-end', flexWrap: 'wrap' }}>
                 <div className="form-group" style={{ marginBottom: 0, flex: '1 1 140px' }}>
@@ -404,33 +541,16 @@ export default function SalaryTab() {
                     ))}
                   </div>
                 </div>
-                <div className="form-group" style={{ marginBottom: 0, flex: '1 1 110px' }}>
-                  <label>Start</label>
-                  <input
-                    type="time"
-                    value={form.startTime}
-                    onChange={(e) => setForm({ ...form, startTime: e.target.value })}
-                    required
-                  />
-                </div>
-                <div className="form-group" style={{ marginBottom: 0, flex: '1 1 110px' }}>
-                  <label>End</label>
-                  <input
-                    type="time"
-                    value={form.endTime}
-                    onChange={(e) => setForm({ ...form, endTime: e.target.value })}
-                    required
-                  />
-                </div>
                 <div className="form-group" style={{ marginBottom: 0, flex: '0 1 90px' }}>
-                  <label>Hours</label>
+                  <label>Days</label>
                   <input
-                    type="text"
-                    value={formHours === null ? '—' : fmtHours(formHours)}
-                    readOnly
-                    tabIndex={-1}
-                    title={form.endTime && form.endTime < form.startTime ? 'Overnight shift' : undefined}
-                    style={{ background: 'var(--bg)', fontWeight: 600, textAlign: 'right' }}
+                    type="number"
+                    min="1"
+                    step="1"
+                    inputMode="numeric"
+                    value={form.days}
+                    onChange={(e) => setForm({ ...form, days: e.target.value })}
+                    required
                   />
                 </div>
                 <div className="form-group" style={{ marginBottom: 0, flex: '1 1 130px' }}>
@@ -445,15 +565,10 @@ export default function SalaryTab() {
                     required
                   />
                 </div>
-                <button type="submit" className="btn-primary" style={{ whiteSpace: 'nowrap', padding: '8px 20px' }} disabled={recSaving || formHours === null}>
+                <button type="submit" className="btn-primary" style={{ whiteSpace: 'nowrap', padding: '8px 20px' }} disabled={recSaving}>
                   {recSaving ? 'Saving...' : 'Add Entry'}
                 </button>
               </div>
-              {form.startTime && form.endTime && form.endTime < form.startTime && (
-                <p style={{ marginTop: 8, marginBottom: 0, fontSize: 12, color: 'var(--text-muted)' }}>
-                  End is before start — counted as an overnight shift.
-                </p>
-              )}
               {recError && <p className="error-msg" style={{ marginTop: 8, marginBottom: 0 }}>{recError}</p>}
             </form>
           </div>
@@ -476,11 +591,11 @@ export default function SalaryTab() {
                 <thead>
                   <tr>
                     <th>Date</th>
+                    <th>Recorded Date</th>
                     <th>Yard</th>
-                    <th>Start</th>
-                    <th>End</th>
-                    <th style={{ textAlign: 'right' }}>Hours</th>
+                    <th style={{ textAlign: 'right' }}>Days</th>
                     <th style={{ textAlign: 'right' }}>Amount</th>
+                    <th>Status</th>
                     <th>Added By</th>
                     {isSuperAdmin && <th />}
                   </tr>
@@ -491,21 +606,48 @@ export default function SalaryTab() {
                       <td style={{ color: 'var(--text-muted)', fontSize: 13 }}>
                         {new Date(r.date).toLocaleDateString('en-US', { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric' })}
                       </td>
+                      {/* Salary keeps the day worked in `date`, so createdAt was never overwritten
+                          and is the moment the row was keyed in. */}
+                      <td style={{ color: 'var(--text-muted)', whiteSpace: 'nowrap', fontSize: 13 }}>
+                        {r.createdAt ? (
+                          <>
+                            {new Date(r.createdAt).toLocaleDateString()}{' '}
+                            <span style={{ fontSize: 12 }}>
+                              {new Date(r.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                            </span>
+                            {localDate(r.createdAt) !== String(r.date).slice(0, 10) && (
+                              <span title="Entered on a different day from the day worked"
+                                    style={{ marginLeft: 4, color: 'var(--warning)', fontWeight: 600 }}>•</span>
+                            )}
+                          </>
+                        ) : '—'}
+                      </td>
                       <td>
                         <span className="badge" style={{ background: (r.yard || 'hospital') === 'hospital' ? '#dbeafe' : '#dcfce7', color: (r.yard || 'hospital') === 'hospital' ? '#1d4ed8' : '#15803d', textTransform: 'capitalize' }}>
                           {r.yard || 'hospital'}
                         </span>
                       </td>
-                      <td>{r.startTime || '—'}</td>
-                      <td>{r.endTime || '—'}</td>
-                      <td style={{ textAlign: 'right', fontWeight: 500 }}>{fmtHours(r.hours)}</td>
-                      <td style={{ textAlign: 'right', fontWeight: 700, color: 'var(--primary-dark)' }}>
-                        {Number(r.amount).toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                      <td style={{ textAlign: 'right', fontWeight: 500 }}>{daysOf(r)}</td>
+                      <td style={{ textAlign: 'right', fontWeight: 700, color: counted(r) ? 'var(--primary-dark)' : 'var(--text-muted)', textDecoration: counted(r) ? 'none' : 'line-through' }}>
+                        {fmtMoney(r.amount)}
                       </td>
+                      <td><StatusBadge record={r} /></td>
                       <td style={{ color: 'var(--text-muted)', fontSize: 13 }}>{r.createdBy || '—'}</td>
                       {isSuperAdmin && (
-                        <td>
-                          <button className="btn-danger btn-sm" onClick={() => handleDeleteRecord(r._id)}>Delete</button>
+                        <td style={{ whiteSpace: 'nowrap' }}>
+                          {statusOf(r) === 'pending' ? (
+                            <div style={{ display: 'flex', gap: 4 }}>
+                              <button className="btn-primary btn-sm" onClick={() => handleApprove(r._id)}>Approve</button>
+                              <button className="btn-danger btn-sm" onClick={() => handleReject(r._id)}>Reject</button>
+                            </div>
+                          ) : statusOf(r) === 'rejected' ? (
+                            <div style={{ display: 'flex', gap: 4 }}>
+                              <button className="btn-ghost btn-sm" onClick={() => handleApprove(r._id)}>Approve</button>
+                              <button className="btn-danger btn-sm" onClick={() => handleDeleteRecord(r._id)}>Delete</button>
+                            </div>
+                          ) : (
+                            <button className="btn-danger btn-sm" onClick={() => handleDeleteRecord(r._id)}>Delete</button>
+                          )}
                         </td>
                       )}
                     </tr>
@@ -513,14 +655,14 @@ export default function SalaryTab() {
                 </tbody>
                 <tfoot>
                   <tr style={{ background: '#f8fafc' }}>
-                    <td colSpan={4} style={{ fontWeight: 600, padding: '10px 16px' }}>Total</td>
+                    <td colSpan={3} style={{ fontWeight: 600, padding: '10px 16px' }}>Total</td>
                     <td style={{ textAlign: 'right', fontWeight: 700, padding: '10px 16px' }}>
-                      {fmtHours(totalHours)}
+                      {totalDays}
                     </td>
                     <td style={{ textAlign: 'right', fontWeight: 700, color: 'var(--primary-dark)', padding: '10px 16px' }}>
                       {totalAmount.toLocaleString('en-US', { minimumFractionDigits: 2 })}
                     </td>
-                    <td colSpan={isSuperAdmin ? 2 : 1} />
+                    <td colSpan={isSuperAdmin ? 3 : 2} />
                   </tr>
                 </tfoot>
               </table>

@@ -34,12 +34,13 @@ const PERIODS = [
   { id: 'custom', label: 'Custom' },
 ];
 
-// Rejecting removes the record outright, so 'rejected' is not a state anything can be
-// found in and the filter does not offer it.
+// A rejected record is kept rather than deleted, so the list needs a way to reach it —
+// and a way to see what is still waiting on a decision.
 const STATUSES = [
   { id: '', label: 'All Statuses' },
   { id: 'pending', label: 'Pending' },
   { id: 'approved', label: 'Approved' },
+  { id: 'rejected', label: 'Rejected' },
 ];
 
 // Records written before rejection existed have no status field at all.
@@ -92,16 +93,10 @@ export default function SalesTab() {
     setSales((prev) => prev.map((s) => (s._id === id ? { ...s, ...data } : s)));
   };
 
-  // Rejecting deletes the record rather than parking it in a state someone has to clear
-  // out later. There is no undo, so the confirm says so rather than implying a review.
   const handleReject = async (id) => {
-    if (!window.confirm('Reject this sale? It will be deleted permanently. This cannot be undone.')) return;
-    try {
-      await api.delete(`/sales/${id}`);
-      setSales((prev) => prev.filter((s) => s._id !== id));
-    } catch (err) {
-      alert(err.response?.data?.message || 'Could not reject');
-    }
+    if (!window.confirm('Reject this sale? It stays on record and stops counting towards the totals.')) return;
+    const { data } = await api.patch(`/sales/${id}/reject`);
+    setSales((prev) => prev.map((s) => (s._id === id ? { ...s, ...data } : s)));
   };
 
   const filtered = useMemo(() => {
@@ -150,20 +145,27 @@ export default function SalesTab() {
     [customers, filterCustomer]
   );
 
+  // A rejected record never happened, so it does not add to the totals — unless the list
+  // is filtered to Rejected, which asks to see exactly those.
+  const countedRows = useMemo(
+    () => (filterStatus === 'rejected' ? filtered : filtered.filter((sale) => statusOf(sale) !== 'rejected')),
+    [filtered, filterStatus]
+  );
+
   const { totalValue, totalWeight } = useMemo(() => {
     if (filterMaterial) {
       let value = 0, weight = 0;
-      filtered.forEach((sale) => {
+      countedRows.forEach((sale) => {
         const match = sale.items.find((item) => item.material === filterMaterial);
         if (match) { value += match.totalPrice; weight += match.weight; }
       });
       return { totalValue: value, totalWeight: weight };
     }
     return {
-      totalValue: filtered.reduce((sum, sale) => sum + sale.grandTotal, 0),
+      totalValue: countedRows.reduce((sum, sale) => sum + sale.grandTotal, 0),
       totalWeight: null,
     };
-  }, [filtered, filterMaterial]);
+  }, [countedRows, filterMaterial]);
 
   const scopeLabel = useMemo(() => {
     const bits = [
@@ -325,7 +327,7 @@ export default function SalesTab() {
               <button
                 className="btn-ghost btn-sm"
                 title="Every item over this period, showing which ones moved"
-                onClick={() => exportItemwisePDF({ kind: 'sale', filtered, materials, subtitle: scopeLabel })}
+                onClick={() => exportItemwisePDF({ kind: 'sale', filtered, materials, subtitle: scopeLabel, includeRejected: filterStatus === 'rejected' })}
               >
                 ↓ Item PDF
               </button>
@@ -414,8 +416,9 @@ export default function SalesTab() {
                       <td>
                         <span className="badge" style={
                           statusOf(sale) === 'approved' ? { background: '#dcfce7', color: '#15803d' }
+                          : statusOf(sale) === 'rejected' ? { background: 'var(--danger-light)', color: 'var(--danger)' }
                           : { background: '#fef9c3', color: '#a16207' }}>
-                          {statusOf(sale) === 'approved' ? 'Approved' : 'Pending'}
+                          {statusOf(sale) === 'approved' ? 'Approved' : statusOf(sale) === 'rejected' ? 'Rejected' : 'Pending'}
                         </span>
                       </td>
                       <td style={{ textAlign: 'right', fontWeight: 700, color: 'var(--primary-dark)', whiteSpace: 'nowrap' }}>
@@ -432,6 +435,11 @@ export default function SalesTab() {
                             <div style={{ display: 'flex', gap: 4 }}>
                               <button className="btn-primary btn-sm" onClick={() => handleApprove(sale._id)}>Approve</button>
                               <button className="btn-danger btn-sm" onClick={() => handleReject(sale._id)}>Reject</button>
+                            </div>
+                          ) : statusOf(sale) === 'rejected' ? (
+                            <div style={{ display: 'flex', gap: 4 }}>
+                              <button className="btn-ghost btn-sm" onClick={() => handleApprove(sale._id)}>Approve</button>
+                              <button className="btn-danger btn-sm" onClick={() => handleDelete(sale._id)}>Delete</button>
                             </div>
                           ) : (
                             <button className="btn-danger btn-sm" onClick={() => handleDelete(sale._id)}>Delete</button>

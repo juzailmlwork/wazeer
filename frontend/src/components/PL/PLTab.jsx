@@ -41,7 +41,8 @@ const PERIODS = [
   { id: 'custom', label: 'Custom' },
 ];
 
-// A rejected purchase or sale never happened, so it must not reach the figures here.
+// A rejected record — purchase, sale, expense, income or salary — never happened, so it
+// must not reach the figures here.
 // Anything without a status predates rejection and is treated as pending, which — as
 // before — does still count.
 const counted = (r) => (r.status || 'pending') !== 'rejected';
@@ -98,17 +99,17 @@ export default function PLTab() {
     [sales, from, to, yard]
   );
   const filteredExpenses = useMemo(
-    () => expenses.filter((e) => inYard(e, yard) && inRange(localDate(e.createdAt), from, to)),
+    () => expenses.filter((e) => counted(e) && inYard(e, yard) && inRange(localDate(e.createdAt), from, to)),
     [expenses, from, to, yard]
   );
   const filteredIncomes = useMemo(
-    () => incomes.filter((inc) => inYard(inc, yard) && inRange(localDate(inc.createdAt), from, to)),
+    () => incomes.filter((inc) => counted(inc) && inYard(inc, yard) && inRange(localDate(inc.createdAt), from, to)),
     [incomes, from, to, yard]
   );
 
   const filteredSalaries = useMemo(
     () => salaries
-      .filter((r) => inYard(r, yard) && inRange(salaryDay(r), from, to))
+      .filter((r) => counted(r) && inYard(r, yard) && inRange(salaryDay(r), from, to))
       .sort((a, b) => salaryDay(a).localeCompare(salaryDay(b)) || a.employeeName.localeCompare(b.employeeName)),
     [salaries, from, to, yard]
   );
@@ -348,8 +349,7 @@ export default function PLTab() {
                 <tr>
                   <th>Date</th>
                   <th>Employee</th>
-                  <th>Time</th>
-                  <th style={{ textAlign: 'right' }}>Hours</th>
+                  <th style={{ textAlign: 'right' }}>Days</th>
                   <th style={{ textAlign: 'right' }}>Amount</th>
                 </tr>
               </thead>
@@ -360,10 +360,7 @@ export default function PLTab() {
                       {new Date(`${salaryDay(r)}T00:00:00`).toLocaleDateString()}
                     </td>
                     <td>{r.employeeName}</td>
-                    <td style={{ color: 'var(--text-muted)', fontSize: 13 }}>
-                      {r.startTime && r.endTime ? `${r.startTime} – ${r.endTime}` : '—'}
-                    </td>
-                    <td style={{ textAlign: 'right' }}>{r.hours}</td>
+                    <td style={{ textAlign: 'right' }}>{r.days ?? 1}</td>
                     <td style={{ textAlign: 'right', fontWeight: 700, color: '#7c3aed' }}>
                       {fmt(r.amount)}
                     </td>

@@ -75,8 +75,23 @@ router.patch('/approve-many', auth, async (req, res) => {
   }
 });
 
-// Rejecting is handled by DELETE below: a rejected record is removed outright rather
-// than kept in a state someone has to clear out separately.
+// Rejecting marks the record rather than deleting it: the figures stop counting it, but
+// the decision stays visible and can be reversed. Deleting is a separate call.
+router.patch('/:id/reject', auth, async (req, res) => {
+  if (req.user.role !== 'super_admin') return res.status(403).json({ message: 'Only super admin can reject' });
+  try {
+    const doc = await Transaction.findByIdAndUpdate(
+      req.params.id,
+      { status: 'rejected', rejectedBy: req.user.username, approvedBy: null },
+      { new: true }
+    ).populate('supplier', 'name phone');
+    if (!doc) return res.status(404).json({ message: 'Record not found' });
+    res.json(doc);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
 router.delete('/:id', auth, async (req, res) => {
   if (req.user.role !== 'super_admin') {
     return res.status(403).json({ message: 'Only super admin can delete' });

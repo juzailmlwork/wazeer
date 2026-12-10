@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import api from '../../api/index.js';
 import useIsNarrow from '../../hooks/useIsNarrow.js';
 import { useAuth } from '../../context/AuthContext.jsx';
@@ -48,6 +48,17 @@ export default function IncomeTab() {
   const [newTagColor, setNewTagColor] = useState(TAG_COLORS[0]);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+
+  // Confirms a save, like Buy and Sell do. One timer at a time, so a second save in quick
+  // succession is not cut short by the first one's timeout.
+  const [successMsg, setSuccessMsg] = useState('');
+  const successTimer = useRef(null);
+  const flashSuccess = (msg) => {
+    clearTimeout(successTimer.current);
+    setSuccessMsg(msg);
+    successTimer.current = setTimeout(() => setSuccessMsg(''), 3000);
+  };
+  useEffect(() => () => clearTimeout(successTimer.current), []);
   const [showTagForm, setShowTagForm] = useState(false);
   // On a phone the form is a dialog behind an Add button, so the list is the first
   // thing on screen. Tag management stays out of the dialog entirely — it is a
@@ -98,6 +109,7 @@ export default function IncomeTab() {
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
+    setSuccessMsg('');
     setSaving(true);
     try {
       const { data } = await api.post('/incomes', {
@@ -110,8 +122,8 @@ export default function IncomeTab() {
       setIncomes([data, ...incomes]);
       setForm({ description: '', amount: '' });
       setYard('hospital');
-      setIncomeDate(todayStr());
       setSelectedTags([]);
+      flashSuccess('Income added successfully!');
     } catch (err) {
       setError(err.response?.data?.message || 'Failed to save');
     } finally {
@@ -131,16 +143,18 @@ export default function IncomeTab() {
 
   const handleApprove = async (id) => {
     const { data } = await api.patch(`/incomes/${id}/approve`);
-    setIncomes((prev) => prev.map((inc) => inc._id === id ? { ...inc, status: data.status } : inc));
+    setIncomes((prev) => prev.map((inc) => inc._id === id ? { ...inc, status: data.status, approvedBy: data.approvedBy, rejectedBy: data.rejectedBy } : inc));
   };
 
+  // Rejecting keeps the record, marked Rejected: it stops counting towards the totals but
+  // stays visible, and can be approved again. Deleting it is a separate step.
   const handleReject = async (id) => {
-    if (!confirm('Reject and delete this income record?')) return;
+    if (!confirm('Reject this income record? It stays on record and stops counting towards the totals.')) return;
     try {
-      await api.delete(`/incomes/${id}`);
-      setIncomes(incomes.filter((inc) => inc._id !== id));
+      const { data } = await api.patch(`/incomes/${id}/reject`);
+      setIncomes((prev) => prev.map((inc) => inc._id === id ? { ...inc, status: data.status, approvedBy: data.approvedBy, rejectedBy: data.rejectedBy } : inc));
     } catch (err) {
-      alert(err.response?.data?.message || 'Failed to delete');
+      alert(err.response?.data?.message || 'Could not reject');
     }
   };
 
@@ -191,9 +205,15 @@ export default function IncomeTab() {
       .map((t) => ({ ...t, count: counts.get(t._id) || 0 }));
   }, [baseFiltered, tags, filterTag]);
 
+  // A rejected record never happened, so it does not add to the totals or the tag-wise
+  // report — unless the list is filtered to Rejected, which asks to see exactly those.
+  const countedRows = useMemo(
+    () => (filterStatus === 'rejected' ? filtered : filtered.filter((inc) => inc.status !== 'rejected')),
+    [filtered, filterStatus]
+  );
   const totalFiltered = useMemo(
-    () => filtered.reduce((sum, inc) => sum + inc.amount, 0),
-    [filtered]
+    () => countedRows.reduce((sum, inc) => sum + inc.amount, 0),
+    [countedRows]
   );
   const selectedTagObj = useMemo(
     () => tags.find((t) => t._id === filterTag),
@@ -261,6 +281,11 @@ export default function IncomeTab() {
   const formFields = (
     <>
       <h2 style={{ fontSize: 16, fontWeight: 600, marginBottom: 16 }}>Add Income</h2>
+      {successMsg && (
+        <div style={{ background: 'var(--primary-light)', color: 'var(--primary-dark)', padding: '10px 12px', borderRadius: 8, marginBottom: 12, fontSize: 13, fontWeight: 500 }}>
+          ✓ {successMsg}
+        </div>
+      )}
       <form onSubmit={handleSubmit}>
           <div className="form-group" style={{ marginBottom: 12 }}>
             <label>Description <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}>(optional)</span></label>
@@ -489,6 +514,7 @@ export default function IncomeTab() {
                 <option value="">All Statuses</option>
                 <option value="pending">Pending</option>
                 <option value="approved">Approved</option>
+                <option value="rejected">Rejected</option>
               </select>
               {/* Yard filter */}
               <select value={filterYard} onChange={(e) => setFilterYard(e.target.value)} style={{ width: 140 }}>
@@ -582,7 +608,7 @@ export default function IncomeTab() {
                   <button
                     className="btn-ghost btn-sm"
                     title="One row per tag, with totals and share"
-                    onClick={() => exportTagwisePDF({ kind: 'income', filtered, tags, subtitle: scopeLabel })}
+                    onClick={() => exportTagwisePDF({ kind: 'income', filtered: countedRows, tags, subtitle: scopeLabel })}
                   >
                     ↓ Tag-wise
                   </button>
@@ -599,7 +625,8 @@ export default function IncomeTab() {
             <table>
               <thead>
                 <tr>
-                  <th>Date</th>
+                  <th>Income Date</th>
+                  <th>Recorded Date</th>
                   <th>Description</th>
                   <th>Yard</th>
                   <th>Tags</th>
@@ -614,6 +641,20 @@ export default function IncomeTab() {
                   <tr key={inc._id}>
                     <td style={{ color: 'var(--text-muted)', whiteSpace: 'nowrap', fontSize: 13 }}>
                       {new Date(inc.createdAt).toLocaleDateString()}
+                    </td>
+                    <td style={{ color: 'var(--text-muted)', whiteSpace: 'nowrap', fontSize: 13 }}>
+                      {inc.recordedAt ? (
+                        <>
+                          {new Date(inc.recordedAt).toLocaleDateString()}{' '}
+                          <span style={{ fontSize: 12 }}>
+                            {new Date(inc.recordedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                          </span>
+                          {localDate(inc.recordedAt) !== localDate(inc.createdAt) && (
+                            <span title="Entered on a different day from the income date"
+                                  style={{ marginLeft: 4, color: 'var(--warning)', fontWeight: 600 }}>•</span>
+                          )}
+                        </>
+                      ) : '—'}
                     </td>
                     <td>{inc.description || <span style={{ color: 'var(--text-muted)' }}>—</span>}</td>
                     <td>
@@ -638,8 +679,9 @@ export default function IncomeTab() {
                     <td>
                       <span className="badge" style={inc.status === 'approved'
                         ? { background: '#dcfce7', color: '#15803d' }
+                        : inc.status === 'rejected' ? { background: 'var(--danger-light)', color: 'var(--danger)' }
                         : { background: '#fef9c3', color: '#a16207' }}>
-                        {inc.status === 'approved' ? 'Approved' : 'Pending'}
+                        {inc.status === 'approved' ? 'Approved' : inc.status === 'rejected' ? 'Rejected' : 'Pending'}
                       </span>
                     </td>
                     <td style={{ fontWeight: 600, color: 'var(--primary-dark)', whiteSpace: 'nowrap', textAlign: 'right' }}>
@@ -651,6 +693,11 @@ export default function IncomeTab() {
                           <div style={{ display: 'flex', gap: 4 }}>
                             <button className="btn-primary btn-sm" onClick={() => handleApprove(inc._id)}>Approve</button>
                             <button className="btn-danger btn-sm" onClick={() => handleReject(inc._id)}>Reject</button>
+                          </div>
+                        ) : inc.status === 'rejected' ? (
+                          <div style={{ display: 'flex', gap: 4 }}>
+                            <button className="btn-ghost btn-sm" onClick={() => handleApprove(inc._id)}>Approve</button>
+                            <button className="btn-danger btn-sm" onClick={() => handleDelete(inc._id)}>Delete</button>
                           </div>
                         ) : (
                           <button className="btn-danger btn-sm" onClick={() => handleDelete(inc._id)}>Delete</button>

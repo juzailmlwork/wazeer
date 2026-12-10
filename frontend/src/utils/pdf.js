@@ -165,10 +165,14 @@ export function exportSalesPDF({ filtered, filterMaterial, selectedMaterial, fil
 
 // Pending rows are not final yet, so they are printed amber rather than silently looking
 // like settled figures.
+// Rejected rows are reddened, for the same reason as markRejected above.
 function markPending(data) {
   if (data.section !== 'body') return;
   if (data.row.raw && data.row.raw[5] === 'Pending') {
     data.cell.styles.textColor = [161, 98, 7];
+  }
+  if (data.row.raw && data.row.raw[5] === 'Rejected') {
+    data.cell.styles.textColor = REJECTED_TEXT;
   }
 }
 
@@ -303,11 +307,11 @@ export function exportItemwisePDF({ kind, filtered, materials, subtitle, include
 export async function exportSalaryPDF({ employee, month, year, apiGet }) {
   const doc = new jsPDF({ unit: 'mm', format: 'a4' });
   const fmt = (n) => Number(n).toLocaleString('en-US', { minimumFractionDigits: 2 });
-  const fmtH = (n) => Number(n).toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 
-  // Fetch all records (no month filter) for the scope
+  // Fetch all records (no month filter) for the scope. Rejected entries never happened.
   const params = employee ? { employee: employee._id } : {};
-  const { data: allRecords } = await apiGet('/salary-records', { params });
+  const { data: fetched } = await apiGet('/salary-records', { params });
+  const allRecords = fetched.filter(salaryCounted);
 
   if (employee) {
     // Single employee: group by month-year
@@ -316,27 +320,27 @@ export async function exportSalaryPDF({ employee, month, year, apiGet }) {
     allRecords.forEach((r) => {
       const d = new Date(r.date);
       const key = `${d.getFullYear()}-${String(d.getMonth()).padStart(2, '0')}`;
-      if (!byMonth[key]) byMonth[key] = { label: `${MONTH_NAMES[d.getMonth()]} ${d.getFullYear()}`, hours: 0, amount: 0 };
-      byMonth[key].hours += r.hours;
+      if (!byMonth[key]) byMonth[key] = { label: `${MONTH_NAMES[d.getMonth()]} ${d.getFullYear()}`, days: 0, amount: 0 };
+      byMonth[key].days += salaryDays(r);
       byMonth[key].amount += r.amount;
     });
     const rows = Object.keys(byMonth).sort().reverse().map((k) => [
       byMonth[k].label,
-      fmtH(byMonth[k].hours),
+      byMonth[k].days,
       fmt(byMonth[k].amount),
     ]);
-    const totalH = allRecords.reduce((s, r) => s + r.hours, 0);
+    const totalD = allRecords.reduce((s, r) => s + salaryDays(r), 0);
     const totalA = allRecords.reduce((s, r) => s + r.amount, 0);
     const stats = [
-      { label: 'Total Hours', value: fmtH(totalH) },
+      { label: 'Total Days', value: totalD },
       { label: 'Total Paid', value: fmt(totalA) },
     ];
     let y = addStatRow(doc, stats, 40);
     autoTable(doc, {
       startY: y,
-      head: [['Month', 'Hours', 'Amount']],
+      head: [['Month', 'Days', 'Amount']],
       body: rows,
-      foot: [['Total', fmtH(totalH), fmt(totalA)]],
+      foot: [['Total', totalD, fmt(totalA)]],
       headStyles: { fillColor: BRAND_COLOR, fontSize: 9, fontStyle: 'bold' },
       bodyStyles: { fontSize: 8.5 },
       footStyles: { fillColor: [240, 253, 244], textColor: BRAND_COLOR, fontStyle: 'bold', fontSize: 9 },
@@ -354,18 +358,18 @@ export async function exportSalaryPDF({ employee, month, year, apiGet }) {
       const d = new Date(r.date);
       const mKey = `${d.getFullYear()}-${String(d.getMonth()).padStart(2, '0')}`;
       const mLabel = `${MONTH_NAMES[d.getMonth()]} ${d.getFullYear()}`;
-      if (!byEmp[empKey]) byEmp[empKey] = { months: {}, totalH: 0, totalA: 0 };
-      if (!byEmp[empKey].months[mKey]) byEmp[empKey].months[mKey] = { label: mLabel, hours: 0, amount: 0 };
-      byEmp[empKey].months[mKey].hours += r.hours;
+      if (!byEmp[empKey]) byEmp[empKey] = { months: {}, totalD: 0, totalA: 0 };
+      if (!byEmp[empKey].months[mKey]) byEmp[empKey].months[mKey] = { label: mLabel, days: 0, amount: 0 };
+      byEmp[empKey].months[mKey].days += salaryDays(r);
       byEmp[empKey].months[mKey].amount += r.amount;
-      byEmp[empKey].totalH += r.hours;
+      byEmp[empKey].totalD += salaryDays(r);
       byEmp[empKey].totalA += r.amount;
     });
-    const grandH = allRecords.reduce((s, r) => s + r.hours, 0);
+    const grandD = allRecords.reduce((s, r) => s + salaryDays(r), 0);
     const grandA = allRecords.reduce((s, r) => s + r.amount, 0);
     const stats = [
       { label: 'Employees', value: Object.keys(byEmp).length },
-      { label: 'Total Hours', value: fmtH(grandH) },
+      { label: 'Total Days', value: grandD },
       { label: 'Total Paid', value: fmt(grandA) },
     ];
     let y = addStatRow(doc, stats, 40);
@@ -373,7 +377,7 @@ export async function exportSalaryPDF({ employee, month, year, apiGet }) {
       const emp = byEmp[empName];
       const rows = Object.keys(emp.months).sort().reverse().map((k) => [
         emp.months[k].label,
-        fmtH(emp.months[k].hours),
+        emp.months[k].days,
         fmt(emp.months[k].amount),
       ]);
       doc.setFontSize(10);
@@ -383,9 +387,9 @@ export async function exportSalaryPDF({ employee, month, year, apiGet }) {
       y += 8;
       autoTable(doc, {
         startY: y,
-        head: [['Month', 'Hours', 'Amount']],
+        head: [['Month', 'Days', 'Amount']],
         body: rows,
-        foot: [['Total', fmtH(emp.totalH), fmt(emp.totalA)]],
+        foot: [['Total', emp.totalD, fmt(emp.totalA)]],
         headStyles: { fillColor: BRAND_COLOR, fontSize: 8.5, fontStyle: 'bold' },
         bodyStyles: { fontSize: 8 },
         footStyles: { fillColor: [240, 253, 244], textColor: BRAND_COLOR, fontStyle: 'bold', fontSize: 8.5 },
@@ -403,8 +407,12 @@ export async function exportSalaryPDF({ employee, month, year, apiGet }) {
 const salaryDayKey = (r) => String(r.date).slice(0, 10);
 const fmtSalaryDay = (key, opts = { weekday: 'short', day: 'numeric', month: 'short' }) =>
   new Date(`${key}T00:00:00`).toLocaleDateString('en-US', opts);
-const bySalaryDayThenStart = (a, b) =>
-  salaryDayKey(a).localeCompare(salaryDayKey(b)) || (a.startTime || '').localeCompare(b.startTime || '');
+const bySalaryDayThenName = (a, b) =>
+  salaryDayKey(a).localeCompare(salaryDayKey(b)) || a.employeeName.localeCompare(b.employeeName);
+// Entries from before days were recorded each covered the one date they carry.
+const salaryDays = (r) => r.days ?? 1;
+// A rejected salary entry never happened, so no salary report counts it.
+const salaryCounted = (r) => r.status !== 'rejected';
 
 const SALARY_TABLE_STYLE = {
   headStyles: { fillColor: BRAND_COLOR, fontSize: 8.5, fontStyle: 'bold' },
@@ -424,7 +432,7 @@ const alignRight = (cols) => ({
 
 function salaryTotals(records) {
   return {
-    hours: records.reduce((s, r) => s + r.hours, 0),
+    days: records.reduce((s, r) => s + salaryDays(r), 0),
     amount: records.reduce((s, r) => s + r.amount, 0),
   };
 }
@@ -442,26 +450,24 @@ function addSectionTitle(doc, text, y) {
 export function exportSalaryDailyPDF({ date, records }) {
   const doc = new jsPDF({ unit: 'mm', format: 'a4' });
   const fmt = (n) => Number(n).toLocaleString('en-US', { minimumFractionDigits: 2 });
-  const fmtH = (n) => Number(n).toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 2 });
 
-  const sorted = [...records].sort((a, b) =>
-    a.employeeName.localeCompare(b.employeeName) || (a.startTime || '').localeCompare(b.startTime || ''));
+  const sorted = records.filter(salaryCounted).sort((a, b) => a.employeeName.localeCompare(b.employeeName));
   const totals = salaryTotals(sorted);
 
   addHeader(doc, 'Daily Salary Report', fmtSalaryDay(date, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' }));
   const y = addStatRow(doc, [
     { label: 'Employees', value: new Set(sorted.map((r) => r.employeeName)).size },
-    { label: 'Total Hours', value: fmtH(totals.hours) },
+    { label: 'Total Days', value: totals.days },
     { label: 'Total Paid', value: fmt(totals.amount) },
   ], 40);
 
   autoTable(doc, {
     ...SALARY_TABLE_STYLE,
     startY: y,
-    head: [['Employee', 'Start', 'End', 'Hours', 'Amount']],
-    body: sorted.map((r) => [r.employeeName, r.startTime || '—', r.endTime || '—', fmtH(r.hours), fmt(r.amount)]),
-    foot: [['Total', '', '', fmtH(totals.hours), fmt(totals.amount)]],
-    ...alignRight([3, 4]),
+    head: [['Employee', 'Days', 'Amount']],
+    body: sorted.map((r) => [r.employeeName, salaryDays(r), fmt(r.amount)]),
+    foot: [['Total', totals.days, fmt(totals.amount)]],
+    ...alignRight([1, 2]),
   });
 
   doc.save(`salary-daily-${date}.pdf`);
@@ -472,21 +478,20 @@ export function exportSalaryDailyPDF({ date, records }) {
 export function exportSalaryMonthDailyPDF({ month, year, records, employee }) {
   const doc = new jsPDF({ unit: 'mm', format: 'a4' });
   const fmt = (n) => Number(n).toLocaleString('en-US', { minimumFractionDigits: 2 });
-  const fmtH = (n) => Number(n).toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 2 });
   const monthLabel = `${MONTH_NAMES[month]} ${year}`;
-  const sorted = [...records].sort(bySalaryDayThenStart);
+  const sorted = records.filter(salaryCounted).sort(bySalaryDayThenName);
   const totals = salaryTotals(sorted);
-  const days = new Set(sorted.map(salaryDayKey));
+  const dates = new Set(sorted.map(salaryDayKey));
 
   const entryTable = (rows, startY) => {
     const t = salaryTotals(rows);
     autoTable(doc, {
       ...SALARY_TABLE_STYLE,
       startY,
-      head: [['Date', 'Start', 'End', 'Hours', 'Amount']],
-      body: rows.map((r) => [fmtSalaryDay(salaryDayKey(r)), r.startTime || '—', r.endTime || '—', fmtH(r.hours), fmt(r.amount)]),
-      foot: [['Total', '', '', fmtH(t.hours), fmt(t.amount)]],
-      ...alignRight([3, 4]),
+      head: [['Date', 'Days', 'Amount']],
+      body: rows.map((r) => [fmtSalaryDay(salaryDayKey(r)), salaryDays(r), fmt(r.amount)]),
+      foot: [['Total', t.days, fmt(t.amount)]],
+      ...alignRight([1, 2]),
     });
     return doc.lastAutoTable.finalY + 10;
   };
@@ -494,8 +499,8 @@ export function exportSalaryMonthDailyPDF({ month, year, records, employee }) {
   if (employee) {
     addHeader(doc, `Salary Report — ${employee.name}`, `${monthLabel}  ·  day by day`);
     const y = addStatRow(doc, [
-      { label: 'Days Worked', value: days.size },
-      { label: 'Total Hours', value: fmtH(totals.hours) },
+      { label: 'Entries', value: sorted.length },
+      { label: 'Total Days', value: totals.days },
       { label: 'Total Paid', value: fmt(totals.amount) },
     ], 40);
     entryTable(sorted, y);
@@ -508,26 +513,26 @@ export function exportSalaryMonthDailyPDF({ month, year, records, employee }) {
   sorted.forEach((r) => { (byEmp[r.employeeName] ||= []).push(r); });
   let y = addStatRow(doc, [
     { label: 'Employees', value: Object.keys(byEmp).length },
-    { label: 'Days', value: days.size },
-    { label: 'Total Hours', value: fmtH(totals.hours) },
+    { label: 'Dates', value: dates.size },
+    { label: 'Total Days', value: totals.days },
     { label: 'Total Paid', value: fmt(totals.amount) },
   ], 40);
 
   const byDay = {};
   sorted.forEach((r) => {
     const k = salaryDayKey(r);
-    byDay[k] ||= { employees: new Set(), hours: 0, amount: 0 };
+    byDay[k] ||= { employees: new Set(), days: 0, amount: 0 };
     byDay[k].employees.add(r.employeeName);
-    byDay[k].hours += r.hours;
+    byDay[k].days += salaryDays(r);
     byDay[k].amount += r.amount;
   });
   y = addSectionTitle(doc, 'Daily Totals — All Employees', y);
   autoTable(doc, {
     ...SALARY_TABLE_STYLE,
     startY: y,
-    head: [['Date', 'Employees', 'Hours', 'Amount']],
-    body: Object.keys(byDay).sort().map((k) => [fmtSalaryDay(k), byDay[k].employees.size, fmtH(byDay[k].hours), fmt(byDay[k].amount)]),
-    foot: [['Total', '', fmtH(totals.hours), fmt(totals.amount)]],
+    head: [['Date', 'Employees', 'Days', 'Amount']],
+    body: Object.keys(byDay).sort().map((k) => [fmtSalaryDay(k), byDay[k].employees.size, byDay[k].days, fmt(byDay[k].amount)]),
+    foot: [['Total', '', totals.days, fmt(totals.amount)]],
     ...alignRight([1, 2, 3]),
   });
   y = doc.lastAutoTable.finalY + 12;
@@ -616,7 +621,7 @@ export function exportIncomePDF({ filtered, totalFiltered, subtitle }) {
       inc.yard || 'hospital',
       inc.tags?.map((t) => t.name).join(', ') || '—',
       inc.createdBy || '—',
-      (inc.status || 'pending') === 'approved' ? 'Approved' : 'Pending',
+      inc.status === 'approved' ? 'Approved' : inc.status === 'rejected' ? 'Rejected' : 'Pending',
       Number(inc.amount).toLocaleString('en-US', { minimumFractionDigits: 2 }),
     ]),
     headStyles: { fillColor: BRAND_COLOR, fontSize: 9, fontStyle: 'bold' },
@@ -649,7 +654,7 @@ export function exportExpensesPDF({ filtered, totalFiltered, subtitle }) {
       e.yard || 'hospital',
       e.tags?.map((t) => t.name).join(', ') || '—',
       e.createdBy || '—',
-      (e.status || 'pending') === 'approved' ? 'Approved' : 'Pending',
+      e.status === 'approved' ? 'Approved' : e.status === 'rejected' ? 'Rejected' : 'Pending',
       Number(e.amount).toLocaleString('en-US', { minimumFractionDigits: 2 }),
     ]),
     headStyles: { fillColor: BRAND_COLOR, fontSize: 9, fontStyle: 'bold' },
@@ -935,12 +940,11 @@ export function exportPLPDF({
   });
   section({
     title: 'Salaries', color: [124, 58, 237], footFill: [237, 233, 254], total: totalSalaries,
-    head: ['Date', 'Employee', 'Time', 'Hours', 'Amount'],
+    head: ['Date', 'Employee', 'Days', 'Amount'],
     rows: filteredSalaries.map((r) => [
       fmtSalaryDay(salaryDayKey(r), { year: 'numeric', month: 'numeric', day: 'numeric' }),
       r.employeeName,
-      r.startTime && r.endTime ? `${r.startTime} – ${r.endTime}` : '—',
-      r.hours,
+      salaryDays(r),
       fmt(r.amount),
     ]),
   });

@@ -1,6 +1,6 @@
-# Approving purchases and sales
+# Approving purchases, sales, expenses, income and salary
 
-Every purchase and sale carries a `status`. A normal admin's entry starts as `pending`; a
+Every purchase, sale, expense, income record and salary entry carries a `status`. A normal admin's entry starts as `pending`; a
 super admin's own entry is approved as it is saved, because the person who would approve it
 is the one entering it.
 
@@ -12,7 +12,9 @@ is the one entering it.
 
 ## Rejecting keeps the record
 
-Rejecting used to delete the row. It now sets `status: 'rejected'` and records `rejectedBy`.
+Rejecting sets `status: 'rejected'` and records `rejectedBy`. (For a while in December 2026
+rejecting a purchase or sale deleted it outright, and expenses and income never had a rejected
+state at all; all five now work the way described here.)
 
 The record stays on the books. That matters for a ledger: a deleted row leaves no trace that
 anything was ever entered, so a disputed load simply vanishes and nobody can later say
@@ -28,12 +30,16 @@ Only a super admin can approve, reject or delete.
 
 A rejected purchase never happened, so it must not reach the numbers:
 
-- **P/L** — revenue and cost of purchases
+- **P/L** — revenue, purchases, expenses, income and salaries
 - **Stock** — opening/closing movement and the purchases & sales report
-- **The tab's own tiles**, whenever the status filter is narrowing the list
+- **The tab's own totals**, including under "All Statuses" — unless the list is filtered to
+  Rejected, which is an explicit request to see exactly those
+- **The tag-wise report** (expenses and income) and **every salary PDF**
 
-Records written before rejection existed have no `status` field at all. Everything treats a
-missing status as `pending`, which is what it was.
+Purchases, sales, expenses and income written before approval existed have no `status` field
+at all, and everything treats that as `pending`, which is what it was. Salary entries were
+backfilled to `approved` when approval was added to them (`scripts/backfill-salary-days.js`),
+since they had been counted in P/L all along.
 
 ## Pending still counts
 
@@ -78,11 +84,18 @@ subtitle says which of the two you are holding.
 
 ## API
 
+The same four routes exist under `/api/transactions`, `/api/sales`, `/api/expenses`,
+`/api/incomes` and `/api/salary-records`:
+
 | Method | Path | Who |
 |---|---|---|
-| PATCH | `/api/transactions/:id/approve` · `/api/sales/:id/approve` | super admin |
-| PATCH | `/api/transactions/:id/reject` · `/api/sales/:id/reject` | super admin |
-| DELETE | `/api/transactions/:id` · `/api/sales/:id` | super admin |
+| PATCH | `…/:id/approve` (also restores a rejected record) | super admin |
+| PATCH | `…/approve-many` with `{ ids }`; only pending rows move | super admin |
+| PATCH | `…/:id/reject` | super admin |
+| DELETE | `…/:id` | super admin |
+
+`GET /api/salary-records?status=pending` feeds the approval queue at the top of the Salary tab,
+which spans every employee and month because the tab's own table shows only one of each.
 
 Approve and reject return the updated record with the supplier or customer populated, so the
 list can swap the row in without refetching.
