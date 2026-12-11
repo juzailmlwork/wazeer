@@ -16,6 +16,11 @@ router.get('/', auth, async (req, res) => {
 router.post('/', auth, async (req, res) => {
   try {
     const { incomeDate, ...rest } = req.body;
+    // Exactly one tag per record. The form enforces this too; the check here holds the
+    // rule for any other caller.
+    if (!Array.isArray(rest.tags) || rest.tags.length !== 1) {
+      return res.status(400).json({ message: rest.tags?.length > 1 ? 'Choose one tag only' : 'Choose a tag' });
+    }
     const doc = { ...rest, createdBy: req.user.username, status: req.user.role === 'super_admin' ? 'approved' : 'pending', approvedBy: req.user.role === 'super_admin' ? req.user.username : null };
     // The chosen date is the business date; the moment of entry is recorded separately
     // so a row keyed in weeks late cannot pass for one entered on the day.
