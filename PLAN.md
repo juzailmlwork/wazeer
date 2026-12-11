@@ -12,7 +12,7 @@ There are two roles, set per user on the Users tab.
 |---|---|---|
 | Add records | yes | yes |
 | Approve, reject and delete records | yes | no |
-| P/L, Stock, Users and Settings tabs | yes | hidden |
+| P/L, Stock, FAR, Users and Settings tabs | yes | hidden |
 | Their own entries | approved as saved | **pending** until a super admin decides |
 
 Every route checks the role itself; there is no separate permissions layer. The account is
@@ -63,8 +63,9 @@ time.
 | **Customers** | all | Name and phone, both unique. |
 | **Salary** | all | Pick or create an employee and add entries: date, yard, **number of days** (whole days) and amount. Monthly view and PDFs. Super admins see every pending entry, across all employees and months, at the top. |
 | **Stock** | super admin | Per material per month: opening stock, purchases, sales, calculated closing stock, the real closing stock counted on site, and the difference. Opening stock is last month's real closing stock if one was entered. |
-| **Files** | all | Folders of images (JPG, PNG, WEBP, GIF), PDFs and Word documents, up to 15 MB each. |
-| **Payable / Receivable** | all | Money we owe and money owed to us, per person, with a running balance. See [docs/LEDGER.md](docs/LEDGER.md). |
+| **Files** | all | Folders of images (JPG, PNG, WEBP, GIF), PDFs and Word documents, up to 15 MB each. A super admin sees and manages everything, and shares folders with chosen normal admins (👥 on a folder). A normal admin sees only folders shared with them, and everything inside those, read-only: view and download, nothing else. Files at the top level are never shared. |
+| **Payable / Receivable** | all | Money we owe and money owed to us, per person, with a running balance. People tagged **Others** are listed, and totalled, only under the Others switch (phone optional; settled Others can be marked Completed and are then hidden behind a Completed filter). See [docs/LEDGER.md](docs/LEDGER.md). |
+| **FAR** | super admin | Fixed Asset Register. Assets with a category and subcategory (both required, both creatable), name, unique code, cost, purchase date and where kept. Search by name or code; filter by category, subcategory and location. `scripts/seed-far-sample.js` loads sample data, which the tab can remove in one step. |
 | **Users** | super admin | Add users, reset passwords, delete. |
 | **Settings** | super admin | Download, restore and store backups remotely. See [docs/BACKUP.md](docs/BACKUP.md). |
 
@@ -84,7 +85,8 @@ MongoDB, one collection per model in `backend/models/`.
 | `SalaryRecord` | employee, date, **days**, amount, yard, status, approvedBy, rejectedBy. Older entries also keep the start time, end time and hours they were entered with. |
 | `ClosingStock` | material name, month, year, the counted value |
 | `Party`, `LedgerEntry` | the Payable and Receivable directories and their entries |
-| `Folder`, `File` | the Files tab; the files themselves are in `backend/uploads/` |
+| `Folder`, `File` | the Files tab; the files themselves are in `backend/uploads/`. `Folder.allowedUsers` lists the normal admins it is shared with. |
+| `AssetCategory`, `AssetLocation`, `Asset` | the FAR tab: two-level categories, locations, and the assets themselves (code unique regardless of case) |
 
 Line items keep a copy of the material's name, so renaming a material does not rewrite
 history. Stock groups by that name, which means a renamed material shows as two rows.
@@ -118,8 +120,14 @@ DELETE /tags/:id | /income-tags/:id     super admin; refused while the tag is in
 GET    /closing-stock?month=&year=
 POST   /closing-stock                   super admin
 
-GET    /files?folder=|search=   POST /files   GET /files/:id/content   PATCH /files/:id   DELETE /files/:id
-GET    /folders   POST /folders   PATCH /folders/:id   DELETE /folders/:id   (only when empty)
+GET    /files?folder=|search=   GET /files/:id/content          what the caller may see
+POST   /files   PATCH /files/:id   DELETE /files/:id               super admin
+GET    /folders                                                   what the caller may see
+POST   /folders   PATCH /folders/:id   DELETE /folders/:id (only when empty)   super admin
+PUT    /folders/:id/access              super admin; { users: [normal admin ids] }
+
+/far/categories  /far/locations  /far/assets   GET, POST, DELETE /:id   super admin
+DELETE /far/sample                      super admin; removes the sample data
 
 GET    /parties?ledger=   ...           see docs/LEDGER.md
 GET    /users ...  /backup ...          super admin; see docs/AUTH.md and docs/BACKUP.md

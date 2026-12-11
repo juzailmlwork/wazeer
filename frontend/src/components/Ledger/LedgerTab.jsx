@@ -73,6 +73,13 @@ export default function LedgerTab({ ledger }) {
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
+  // 'main' is everyone not tagged Others; 'others' is only those who are. The two lists,
+  // and their totals, never mix.
+  const [group, setGroup] = useState('main');
+  const othersView = group === 'others';
+  // Within Others: 'open' (the default: not yet settled) or 'completed'.
+  const [status, setStatus] = useState('open');
+  const completedView = othersView && status === 'completed';
 
   const [selectedId, setSelectedId] = useState(null);
   const [detail, setDetail] = useState(null);
@@ -85,12 +92,13 @@ export default function LedgerTab({ ledger }) {
   const [error, setError] = useState('');
 
   const loadList = useCallback(async () => {
-    const params = { ledger };
+    const params = { ledger, group };
+    if (othersView) params.status = status;
     if (search.trim()) params.search = search.trim();
     const { data } = await api.get('/parties', { params });
     setParties(data.parties);
     setSummary(data.summary);
-  }, [ledger, search]);
+  }, [ledger, search, group, othersView, status]);
 
   useEffect(() => {
     setLoading(true);
@@ -116,8 +124,9 @@ export default function LedgerTab({ ledger }) {
 
   /* ---------- person ---------- */
 
-  const openAddPerson = () => { setError(''); setPersonForm({ id: null, name: '', phone: '' }); };
-  const openEditPerson = (p) => { setError(''); setPersonForm({ id: p._id, name: p.name, phone: p.phone }); };
+  // Adding someone while looking at Others tags them Others, which is what that list is for.
+  const openAddPerson = () => { setError(''); setPersonForm({ id: null, name: '', phone: '', others: othersView }); };
+  const openEditPerson = (p) => { setError(''); setPersonForm({ id: p._id, name: p.name, phone: p.phone, others: Boolean(p.others) }); };
 
   const savePerson = async (e) => {
     e.preventDefault();
@@ -125,9 +134,9 @@ export default function LedgerTab({ ledger }) {
     setSaving(true);
     try {
       if (personForm.id) {
-        await api.put(`/parties/${personForm.id}`, { ledger, name: personForm.name, phone: personForm.phone });
+        await api.put(`/parties/${personForm.id}`, { ledger, name: personForm.name, phone: personForm.phone, others: personForm.others });
       } else {
-        const { data } = await api.post('/parties', { ledger, name: personForm.name, phone: personForm.phone });
+        const { data } = await api.post('/parties', { ledger, name: personForm.name, phone: personForm.phone, others: personForm.others });
         setSelectedId(data._id);
       }
       setPersonForm(null);
@@ -136,6 +145,16 @@ export default function LedgerTab({ ledger }) {
       setError(err.response?.data?.message || 'Failed to save');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const setCompleted = async (p, completed) => {
+    if (completed && !confirm(`Mark ${p.name} as completed? They move to the Completed filter.`)) return;
+    try {
+      await api.patch(`/parties/${p._id}/complete`, { ledger, completed });
+      refresh();
+    } catch (err) {
+      alert(err.response?.data?.message || 'Failed to update');
     }
   };
 
@@ -196,7 +215,7 @@ export default function LedgerTab({ ledger }) {
         <div style={{ fontSize: 22, fontWeight: 700, color: cfg.accent }}>
           {summary ? money(summary.pending) : '—'}
         </div>
-        <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>{cfg.totalLabel}</div>
+        <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>{cfg.totalLabel}{othersView ? (completedView ? ' · Others · Completed' : ' · Others') : ''}</div>
       </div>
       <div className="card" style={{ padding: '14px 18px' }}>
         <div style={{ fontSize: 22, fontWeight: 700 }}>{summary ? money(summary.charges) : '—'}</div>
@@ -215,8 +234,48 @@ export default function LedgerTab({ ledger }) {
     </div>
   );
 
+  const groupButton = (id, label) => (
+    <button
+      type="button"
+      onClick={() => { setGroup(id); setStatus('open'); }}
+      style={{
+        flex: 1, padding: '6px 0', fontSize: 13, borderRadius: 6, cursor: 'pointer',
+        fontWeight: group === id ? 600 : 400,
+        background: group === id ? 'var(--primary)' : 'transparent',
+        color: group === id ? 'white' : 'var(--text-muted)',
+        border: group === id ? '1px solid var(--primary)' : '1px solid var(--border)',
+      }}
+    >
+      {label}
+    </button>
+  );
+
   const listPane = (
     <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
+      <div style={{ padding: '10px 18px', borderBottom: '1px solid var(--border)', display: 'flex', gap: 6 }}>
+        {groupButton('main', 'People')}
+        {groupButton('others', 'Others')}
+      </div>
+      {othersView && (
+        <div style={{ padding: '8px 18px', borderBottom: '1px solid var(--border)', display: 'flex', gap: 6 }}>
+          {[['open', 'Pending'], ['completed', `Completed${summary?.completedCount ? ` (${summary.completedCount})` : ''}`]].map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setStatus(id)}
+              style={{
+                flex: 1, padding: '4px 0', fontSize: 12, borderRadius: 6, cursor: 'pointer',
+                fontWeight: status === id ? 600 : 400,
+                background: status === id ? '#ede9fe' : 'transparent',
+                color: status === id ? '#6d28d9' : 'var(--text-muted)',
+                border: status === id ? '1px solid #c4b5fd' : '1px solid var(--border)',
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
       <div style={{ padding: '14px 18px', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
         {/* On a phone the search box earns its place only once tapped. */}
         {(!narrow || searchOpen) ? (
@@ -248,7 +307,10 @@ export default function LedgerTab({ ledger }) {
         <div className="empty-state">Loading…</div>
       ) : visible.length === 0 ? (
         <div className="empty-state">
-          {searching ? 'Nobody matches that name or phone number.' : cfg.emptyHint}
+          {searching ? 'Nobody matches that name or phone number.'
+            : completedView ? 'Nobody marked completed yet. Open a settled person and press "Mark completed".'
+            : othersView ? 'No open Others. Tick "Others" when adding or editing a person, or check Completed.'
+            : cfg.emptyHint}
         </div>
       ) : narrow ? (
         /* A table pushes the pending figure off a phone screen, and that figure is the
@@ -322,10 +384,30 @@ export default function LedgerTab({ ledger }) {
     <>
       <div style={{ padding: '16px 20px', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
         <div style={{ minWidth: 0 }}>
-          <h2 style={{ fontSize: 17, fontWeight: 700 }}>{detail.party.name}</h2>
+          <h2 style={{ fontSize: 17, fontWeight: 700 }}>
+            {detail.party.name}
+            {detail.party.others && (
+              <span className="badge" style={{ marginLeft: 8, background: '#ede9fe', color: '#6d28d9', fontSize: 11, verticalAlign: 'middle' }}>Others</span>
+            )}
+            {detail.party.completed && (
+              <span className="badge" style={{ marginLeft: 6, background: 'var(--primary-light)', color: 'var(--primary-dark)', fontSize: 11, verticalAlign: 'middle' }}>✓ Completed</span>
+            )}
+          </h2>
           <p style={{ color: 'var(--text-muted)', fontSize: 13 }}>{detail.party.phone}</p>
         </div>
-        <div style={{ display: 'flex', gap: 6, flex: '0 0 auto' }}>
+        <div style={{ display: 'flex', gap: 6, flex: '0 0 auto', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+          {detail.party.others && (detail.party.completed ? (
+            <button className="btn-ghost btn-sm" onClick={() => setCompleted(detail.party, false)}>Reopen</button>
+          ) : (
+            <button
+              className="btn-primary btn-sm"
+              onClick={() => setCompleted(detail.party, true)}
+              disabled={detail.summary.pending !== 0}
+              title={detail.summary.pending !== 0 ? 'Settle the pending amount first' : 'All paid: move to Completed'}
+            >
+              ✓ Mark completed
+            </button>
+          ))}
           <button className="btn-ghost btn-sm" onClick={() => openEditPerson(detail.party)}>Edit</button>
           {isSuperAdmin && (
             <button className="btn-danger btn-sm" onClick={() => deletePerson(detail.party)}>Delete</button>
@@ -463,16 +545,30 @@ export default function LedgerTab({ ledger }) {
             autoFocus
           />
         </div>
-        <div className="form-group" style={{ marginBottom: 16 }}>
-          <label>Phone</label>
+        <div className="form-group" style={{ marginBottom: 12 }}>
+          <label>Phone{personForm.others && <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}> (optional for Others)</span>}</label>
           <input
             type="tel"
             placeholder="077 123 4567"
             value={personForm.phone}
             onChange={(e) => setPersonForm({ ...personForm, phone: e.target.value })}
-            required
+            required={!personForm.others}
           />
         </div>
+        <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 16, fontSize: 14, cursor: 'pointer' }}>
+          <input
+            type="checkbox"
+            checked={personForm.others}
+            onChange={(e) => setPersonForm({ ...personForm, others: e.target.checked })}
+            style={{ width: 'auto' }}
+          />
+          <span>
+            Others
+            <span style={{ display: 'block', fontSize: 12, color: 'var(--text-muted)' }}>
+              Listed only under the Others filter, with its own totals.
+            </span>
+          </span>
+        </label>
         {error && <p className="error-msg" style={{ marginBottom: 10 }}>{error}</p>}
         <div style={{ display: 'flex', gap: 8 }}>
           <button type="submit" className="btn-primary" style={{ flex: 1 }} disabled={saving}>

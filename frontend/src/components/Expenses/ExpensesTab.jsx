@@ -91,7 +91,7 @@ export default function ExpensesTab() {
     try {
       const { data } = await api.post('/tags', { name: newTagName.trim(), color: newTagColor });
       setTags([...tags, data].sort((a, b) => a.name.localeCompare(b.name)));
-      setSelectedTags([...selectedTags, data._id]);
+      setSelectedTags([data._id]);
       setNewTagName('');
       setShowTagForm(false);
       setFormOpen(false);
@@ -100,16 +100,20 @@ export default function ExpensesTab() {
     }
   };
 
+  // One tag per record: picking a tag replaces the current one, and picking it again
+  // (its × on the chip) clears it. Stored as a one-element list, as records always were.
   const toggleTag = (tagId) => {
-    setSelectedTags((prev) =>
-      prev.includes(tagId) ? prev.filter((id) => id !== tagId) : [...prev, tagId]
-    );
+    setSelectedTags((prev) => (prev.includes(tagId) ? [] : [tagId]));
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
     setSuccessMsg('');
+    if (selectedTags.length !== 1) {
+      setError('Choose a tag');
+      return;
+    }
     setSaving(true);
     try {
       const { data } = await api.post('/expenses', {
@@ -346,7 +350,7 @@ export default function ExpensesTab() {
 
           {/* Tags */}
           <div style={{ marginBottom: 16 }}>
-            <label style={{ marginBottom: 8 }}>Tags</label>
+            <label style={{ marginBottom: 8 }}>Tag</label>
 
             {/* Selected tag chips */}
             {selectedTags.length > 0 && (
@@ -386,7 +390,7 @@ export default function ExpensesTab() {
                 else if (val) toggleTag(val);
               }}
             >
-              <option value="">Select a tag...</option>
+              <option value="">{selectedTags.length ? 'Change tag...' : 'Select a tag...'}</option>
               {tags.filter((t) => !selectedTags.includes(t._id)).map((t) => (
                 <option key={t._id} value={t._id}>{t.name}</option>
               ))}

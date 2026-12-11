@@ -54,6 +54,7 @@ app.use('/api/files', require('./routes/files'));
 app.use('/api/folders', require('./routes/folders'));
 app.use('/api/parties', require('./routes/parties'));
 app.use('/api/backup', require('./routes/backup'));
+app.use('/api/far', require('./routes/far'));
 
 async function seedUsers() {
   const count = await User.countDocuments();

@@ -9,7 +9,19 @@ const partySchema = new mongoose.Schema(
   {
     ledger: { type: String, enum: ['payable', 'receivable'], required: true },
     name: { type: String, required: true, trim: true },
-    phone: { type: String, required: true, trim: true },
+    // Required for ordinary people; the routes let it be empty only for anyone tagged Others.
+    phone: { type: String, default: '', trim: true },
+
+    // The "Others" tag. Tagged people form their own group: they are left out of the
+    // ordinary list and its totals, and are reached through the Others filter.
+    others: { type: Boolean, default: false },
+
+    // Others only: marked once everything is settled (pending is zero), which moves the
+    // person out of the default Others list into the Completed filter. A later record
+    // that leaves a balance reopens them automatically.
+    completed: { type: Boolean, default: false },
+    completedAt: { type: Date, default: null },
+    completedBy: { type: String, default: '' },
 
     // Search keys, written beside the display values rather than derived at query time.
     //
