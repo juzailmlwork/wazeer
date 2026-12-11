@@ -8,6 +8,7 @@ const multer = require('multer');
 const File = require('../models/File');
 const Folder = require('../models/Folder');
 const auth = require('../middleware/auth');
+const { accessibleFolderIds, canSeeFolder, superAdminOnly } = require('../services/folderAccess');
 
 const { UPLOAD_DIR } = require('../config/paths');
 
@@ -73,9 +74,18 @@ const removeFromDisk = (storedName) =>
 router.get('/', auth, async (req, res) => {
   try {
     const filter = {};
-    // A search looks everywhere; otherwise you see just the folder you're in.
+    // A search looks everywhere the caller can see; otherwise just the folder they're in.
     if (req.query.search) filter.name = { $regex: escapeRegex(req.query.search.trim()), $options: 'i' };
     else if (req.query.folder !== undefined) filter.folder = asFolderId(req.query.folder);
+
+    const allowed = await accessibleFolderIds(req.user);
+    if (allowed !== null) {
+      if (filter.folder !== undefined) {
+        if (!canSeeFolder(allowed, filter.folder)) return res.json([]);
+      } else {
+        filter.folder = { $in: [...allowed].map((id) => new mongoose.Types.ObjectId(id)) };
+      }
+    }
     const files = await File.find(filter).sort({ createdAt: -1 });
     res.json(files);
   } catch (err) {
@@ -83,7 +93,7 @@ router.get('/', auth, async (req, res) => {
   }
 });
 
-router.post('/', auth, (req, res) => {
+router.post('/', auth, superAdminOnly, (req, res) => {
   upload.array('files')(req, res, async (uploadErr) => {
     const uploaded = req.files || [];
     if (uploadErr) {
@@ -119,7 +129,10 @@ router.post('/', auth, (req, res) => {
 router.get('/:id/content', auth, async (req, res) => {
   try {
     const file = await File.findById(req.params.id);
-    if (!file) return res.status(404).json({ message: 'File not found' });
+    // Not found and not shared look the same, so an id cannot be used to probe.
+    if (!file || !canSeeFolder(await accessibleFolderIds(req.user), file.folder)) {
+      return res.status(404).json({ message: 'File not found' });
+    }
     res.set({
       'Content-Type': file.mimeType,
       'X-Content-Type-Options': 'nosniff',
@@ -134,7 +147,7 @@ router.get('/:id/content', auth, async (req, res) => {
   }
 });
 
-router.patch('/:id', auth, async (req, res) => {
+router.patch('/:id', auth, superAdminOnly, async (req, res) => {
   try {
     const update = {};
     if (typeof req.body.name === 'string') {

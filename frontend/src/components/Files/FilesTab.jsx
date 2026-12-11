@@ -171,10 +171,14 @@ export default function FilesTab() {
   }, [byId]);
   const labelOf = useCallback((id) => (id ? pathOf(id).map((f) => f.name).join(' / ') : 'Files'), [pathOf]);
 
+  // A normal admin only receives the folders shared with them, so a shared folder whose
+  // parent they cannot see is shown at their top level.
+  const parentOf = useCallback((f) => (f.parent && byId.has(f.parent) ? f.parent : ''), [byId]);
   const subfolders = useMemo(
-    () => folders.filter((f) => String(f.parent || '') === String(currentId || '')).sort((a, b) => a.name.localeCompare(b.name)),
-    [folders, currentId]
+    () => folders.filter((f) => String(parentOf(f)) === String(currentId || '')).sort((a, b) => a.name.localeCompare(b.name)),
+    [folders, currentId, parentOf]
   );
+  const [sharing, setSharing] = useState(null);
   const searching = Boolean(search.trim());
   const breadcrumb = [{ _id: null, name: 'Files' }, ...pathOf(currentId)];
 
@@ -305,9 +309,10 @@ export default function FilesTab() {
   );
 
   return (
-    <div className={narrow ? undefined : 'split'} style={narrow ? undefined : { '--split-col': '320px' }}>
-      {/* Left: new folder + upload. On a phone these are dialogs instead. */}
-      {!narrow && (
+    <div className={narrow || !isSuperAdmin ? undefined : 'split'} style={narrow || !isSuperAdmin ? undefined : { '--split-col': '320px' }}>
+      {/* Left: new folder + upload. On a phone these are dialogs instead. Shared access is
+          read-only, so a normal admin gets neither. */}
+      {!narrow && isSuperAdmin && (
         <div>
           <div className="card" style={{ marginBottom: 16 }}>{folderFields}</div>
           <div className="card">{uploadFields}</div>
@@ -347,8 +352,12 @@ export default function FilesTab() {
                 <span style={{ color: 'var(--text-muted)', fontSize: 13, whiteSpace: 'nowrap', flex: 1 }}>
                   {files.length} {files.length === 1 ? 'file' : 'files'}{!searching && subfolders.length ? ` · ${subfolders.length} folder${subfolders.length > 1 ? 's' : ''}` : ''}
                 </span>
-                <button className="btn-ghost btn-sm" onClick={() => setFolderOpen(true)} style={{ whiteSpace: 'nowrap' }}>+ Folder</button>
-                <button className="btn-primary btn-sm" onClick={() => setUploadOpen(true)} style={{ whiteSpace: 'nowrap' }}>+ Files</button>
+                {isSuperAdmin && (
+                  <>
+                    <button className="btn-ghost btn-sm" onClick={() => setFolderOpen(true)} style={{ whiteSpace: 'nowrap' }}>+ Folder</button>
+                    <button className="btn-primary btn-sm" onClick={() => setUploadOpen(true)} style={{ whiteSpace: 'nowrap' }}>+ Files</button>
+                  </>
+                )}
               </>
             )}
             {!narrow && (
@@ -381,17 +390,32 @@ export default function FilesTab() {
         {!searching && subfolders.length > 0 && (
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(190px, 1fr))', gap: 12, marginBottom: 16 }}>
             {subfolders.map((f) => (
-              <div key={f._id} className="card" style={{ padding: '12px 14px', display: 'flex', alignItems: 'center', gap: 10 }}>
+              // The name gets the card's whole width and may wrap to two lines; the actions sit
+              // on their own row underneath, so they never squeeze the name to a few letters.
+              <div key={f._id} className="card" style={{ padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: 6 }}>
                 <button
                   onClick={() => setCurrentId(f._id)}
-                  style={{ background: 'none', border: 'none', padding: 0, display: 'flex', alignItems: 'center', gap: 10, flex: 1, minWidth: 0, cursor: 'pointer', color: 'var(--text)', textAlign: 'left' }}
+                  title={f.name}
+                  style={{ background: 'none', border: 'none', padding: 0, display: 'flex', alignItems: 'flex-start', gap: 10, minWidth: 0, cursor: 'pointer', color: 'var(--text)', textAlign: 'left' }}
                 >
-                  <span style={{ color: 'var(--primary)', display: 'flex' }}><FolderIcon /></span>
-                  <span style={{ fontWeight: 600, fontSize: 14, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{f.name}</span>
+                  <span style={{ color: 'var(--primary)', display: 'flex', flex: '0 0 auto' }}><FolderIcon /></span>
+                  <span style={{
+                    fontWeight: 600, fontSize: 14, lineHeight: 1.35, overflowWrap: 'anywhere',
+                    display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden',
+                  }}>{f.name}</span>
                 </button>
-                <button title="Rename" onClick={() => handleRenameFolder(f)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)', padding: 2 }}>✎</button>
                 {isSuperAdmin && (
-                  <button title="Delete" onClick={() => handleDeleteFolder(f)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--danger)', padding: 2, fontSize: 16, lineHeight: 1 }}>×</button>
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 6, borderTop: '1px solid var(--border)', paddingTop: 6 }}>
+                    <button
+                      title={f.allowedUsers?.length ? `Shared with ${f.allowedUsers.length}` : 'Share with users'}
+                      onClick={() => setSharing(f)}
+                      style={{ background: 'none', border: 'none', cursor: 'pointer', color: f.allowedUsers?.length ? 'var(--primary-dark)' : 'var(--text-muted)', padding: 2, fontSize: 12, whiteSpace: 'nowrap' }}
+                    >
+                      👥{f.allowedUsers?.length ? ` ${f.allowedUsers.length}` : ''}
+                    </button>
+                    <button title="Rename" onClick={() => handleRenameFolder(f)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)', padding: 2 }}>✎</button>
+                    <button title="Delete" onClick={() => handleDeleteFolder(f)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--danger)', padding: 2, fontSize: 16, lineHeight: 1 }}>×</button>
+                  </div>
                 )}
               </div>
             ))}
@@ -407,7 +431,9 @@ export default function FilesTab() {
                 ? 'No files match your search.'
                 : subfolders.length
                   ? 'No files here — open a folder above.'
-                  : narrow ? 'Nothing here yet. Tap + Files to add some.' : 'Nothing here yet. Add files on the left.'}
+                  : !isSuperAdmin
+                    ? (folders.length ? 'Nothing here yet.' : 'No folders have been shared with you yet.')
+                    : narrow ? 'Nothing here yet. Tap + Files to add some.' : 'Nothing here yet. Add files on the left.'}
             </div>
           </div>
         ) : (
@@ -446,15 +472,87 @@ export default function FilesTab() {
           folders={folders}
           labelOf={labelOf}
           canDelete={isSuperAdmin}
+          canEdit={isSuperAdmin}
           onClose={() => setOpenFile(null)}
           onChanged={afterFileChange}
+        />
+      )}
+
+      {sharing && (
+        <ShareDialog
+          folder={sharing}
+          label={labelOf(sharing._id)}
+          onClose={() => setSharing(null)}
+          onSaved={async () => { setSharing(null); await loadFolders(); }}
         />
       )}
     </div>
   );
 }
 
-function FileModal({ file, folders, labelOf, canDelete, onClose, onChanged }) {
+// Who can see a folder. Only normal admins are listed: a super admin sees everything.
+function ShareDialog({ folder, label, onClose, onSaved }) {
+  const [users, setUsers] = useState(null);
+  const [chosen, setChosen] = useState(() => new Set((folder.allowedUsers || []).map(String)));
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    api.get('/users')
+      .then(({ data }) => setUsers(data.filter((u) => u.role === 'normal_admin')))
+      .catch((err) => setError(errMsg(err, 'Could not load users')));
+  }, []);
+
+  const toggle = (id) => setChosen((prev) => {
+    const next = new Set(prev);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    return next;
+  });
+
+  const save = async () => {
+    setSaving(true);
+    setError('');
+    try {
+      await api.put(`/folders/${folder._id}/access`, { users: [...chosen] });
+      await onSaved();
+    } catch (err) {
+      setError(errMsg(err, 'Could not save'));
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Dialog onClose={onClose}>
+      <h2 style={{ fontSize: 15, fontWeight: 600, marginBottom: 4 }}>Share "{folder.name}"</h2>
+      <p style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 12 }}>
+        {label}. The people ticked can open this folder and everything inside it, and view and
+        download its files. They cannot add, rename, move or delete anything.
+      </p>
+      {!users ? (
+        <p style={{ fontSize: 13, color: 'var(--text-muted)' }}>{error || 'Loading…'}</p>
+      ) : users.length === 0 ? (
+        <p style={{ fontSize: 13, color: 'var(--text-muted)' }}>There are no normal admins to share with. Add them on the Users tab.</p>
+      ) : (
+        <div style={{ display: 'grid', gap: 6, marginBottom: 12 }}>
+          {users.map((u) => (
+            <label key={u._id} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 14, cursor: 'pointer' }}>
+              <input type="checkbox" checked={chosen.has(String(u._id))} onChange={() => toggle(String(u._id))} style={{ width: 'auto' }} />
+              <span>{u.name} <span style={{ color: 'var(--text-muted)', fontSize: 12 }}>@{u.username}</span></span>
+            </label>
+          ))}
+        </div>
+      )}
+      {users && error && <p className="error-msg" style={{ marginBottom: 10 }}>{error}</p>}
+      {users && users.length > 0 && (
+        <button className="btn-primary" style={{ width: '100%' }} onClick={save} disabled={saving}>
+          {saving ? 'Saving…' : 'Save'}
+        </button>
+      )}
+    </Dialog>
+  );
+}
+
+function FileModal({ file, folders, labelOf, canDelete, canEdit, onClose, onChanged }) {
   const [name, setName] = useState(file.name);
   const [folder, setFolder] = useState(file.folder || '');
   const [saving, setSaving] = useState(false);
@@ -521,6 +619,13 @@ function FileModal({ file, folders, labelOf, canDelete, onClose, onChanged }) {
           <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
             <button className="btn-ghost btn-sm" onClick={onClose}>Close</button>
           </div>
+          {!canEdit && (
+            <div style={{ fontSize: 14, lineHeight: 1.6 }}>
+              <div style={{ fontWeight: 600 }}>{file.name}</div>
+              <div style={{ color: 'var(--text-muted)', fontSize: 13 }}>{labelOf(file.folder)}</div>
+            </div>
+          )}
+          {canEdit && (<>
           <div className="form-group" style={{ marginBottom: 0 }}>
             <label>Name</label>
             <input type="text" value={name} onChange={(e) => setName(e.target.value)} />
@@ -532,15 +637,18 @@ function FileModal({ file, folders, labelOf, canDelete, onClose, onChanged }) {
               {options.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
             </select>
           </div>
+          </>)}
           <div style={{ fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.7 }}>
             <div>File: {file.originalName}</div>
             <div>Size: {fmtSize(file.size)}</div>
             <div>Added {new Date(file.createdAt).toLocaleString()} by {file.createdBy || '—'}</div>
           </div>
           {error && <p className="error-msg" style={{ marginBottom: 0 }}>{error}</p>}
-          <button className="btn-primary" onClick={save} disabled={!dirty || saving || !name.trim()}>
-            {saving ? 'Saving…' : 'Save Changes'}
-          </button>
+          {canEdit && (
+            <button className="btn-primary" onClick={save} disabled={!dirty || saving || !name.trim()}>
+              {saving ? 'Saving…' : 'Save Changes'}
+            </button>
+          )}
           <button className="btn-ghost" onClick={download}>⬇ Download Original</button>
           {canDelete && <button className="btn-danger" onClick={remove}>Delete</button>}
         </div>

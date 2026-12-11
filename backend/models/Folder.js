@@ -6,6 +6,10 @@ const folderSchema = new mongoose.Schema(
     // null = top level. Nesting depth is unlimited.
     parent: { type: mongoose.Schema.Types.ObjectId, ref: 'Folder', default: null },
     createdBy: { type: String },
+    // Normal admins this folder is shared with, read-only. Sharing a folder shares
+    // everything inside it. Super admins see every folder regardless. See
+    // services/folderAccess.js.
+    allowedUsers: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
   },
   { timestamps: true }
 );
