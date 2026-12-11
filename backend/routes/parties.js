@@ -49,18 +49,56 @@ const shape = (e) => ({
   createdAt: e.createdAt,
 });
 
-// GET /api/parties?ledger=payable&search=foo
+// GET /api/parties?ledger=payable&search=foo&group=others
 // The directory for one ledger with each person's running totals attached, so the list
 // needs one round trip rather than one per row.
+//
+// `group` picks which half of the directory: people tagged Others (group=others), or
+// everyone else (the default). The two never appear together.
+//
+// Within Others, `status` picks open people (the default) or those marked completed
+// (status=completed). Completed applies only to Others.
+const groupFilter = (group, status) => {
+  if (group !== 'others') return { others: { $ne: true } };
+  return { others: true, completed: status === 'completed' ? true : { $ne: true } };
+};
+
+// What a person still owes or is owed: charges minus payments.
+async function pendingOf(partyId) {
+  const [t] = await LedgerEntry.aggregate([
+    { $match: { party: new mongoose.Types.ObjectId(String(partyId)) } },
+    {
+      $group: {
+        _id: null,
+        charges: { $sum: { $cond: [{ $eq: ['$kind', 'charge'] }, '$amount', 0] } },
+        payments: { $sum: { $cond: [{ $eq: ['$kind', 'payment'] }, '$amount', 0] } },
+      },
+    },
+  ]);
+  return round2((t?.charges || 0) - (t?.payments || 0));
+}
+
+// After a record is added or removed: a completed person who has a balance again goes
+// back to the open list, so nobody with money outstanding hides under Completed.
+async function reopenIfOwing(partyId) {
+  const party = await Party.findById(partyId).select('completed').lean();
+  if (!party?.completed) return;
+  if ((await pendingOf(partyId)) !== 0) {
+    await Party.updateOne({ _id: partyId }, { completed: false, completedAt: null, completedBy: '' });
+  }
+}
 router.get('/', auth, async (req, res) => {
   const ledger = readLedger(req, res);
   if (!ledger) return;
   try {
     const search = String(req.query.search || '').trim();
+    const group = req.query.group === 'others' ? 'others' : 'main';
+    const status = group === 'others' && req.query.status === 'completed' ? 'completed' : 'open';
+    const inGroup = groupFilter(group, status);
 
     // Every query starts with `ledger`, the leading field of both indexes, so none of them
     // ever looks at the other tab's rows.
-    const filter = { ledger };
+    const filter = { ledger, ...inGroup };
     if (search) {
       const or = [{ nameLower: new RegExp(escapeRegex(search.toLowerCase())) }];
       const digits = Party.normPhone(search);
@@ -68,7 +106,7 @@ router.get('/', auth, async (req, res) => {
       filter.$or = or;
     }
 
-    const [parties, totals] = await Promise.all([
+    const [parties, totals, groupIds, completedCount] = await Promise.all([
       // Sorted by the index, so MongoDB walks it in order instead of collecting and
       // sorting the whole directory in memory.
       Party.find(filter).sort({ nameLower: 1 }).lean(),
@@ -83,6 +121,10 @@ router.get('/', auth, async (req, res) => {
           },
         },
       ]),
+      // Everyone in this group, ignoring the search, so the totals cover the whole group.
+      Party.find({ ledger, ...inGroup }, { _id: 1 }).lean(),
+      // Shown on the Completed filter so it is clear people are tucked away there.
+      group === 'others' ? Party.countDocuments({ ledger, others: true, completed: true }) : 0,
     ]);
 
     const byParty = new Map(totals.map((t) => [String(t._id), t]));
@@ -94,6 +136,8 @@ router.get('/', auth, async (req, res) => {
         _id: p._id,
         name: p.name,
         phone: p.phone,
+        others: Boolean(p.others),
+        completed: Boolean(p.completed),
         charges,
         payments,
         pending: round2(charges - payments),
@@ -101,22 +145,26 @@ router.get('/', auth, async (req, res) => {
       };
     });
 
-    // Ledger-wide figures come from the aggregation rather than from `rows`, so a search
-    // never changes the totals shown at the top of the tab.
-    const allCharges = round2(totals.reduce((s, t) => s + t.charges, 0));
-    const allPayments = round2(totals.reduce((s, t) => s + t.payments, 0));
+    // Group-wide figures come from the aggregation rather than from `rows`, so a search
+    // never changes the totals shown at the top of the tab. They cover only the group
+    // on screen: the Others group's money is never mixed into everyone else's.
+    const groupSet = new Set(groupIds.map((p) => String(p._id)));
+    const groupTotals = totals.filter((t) => groupSet.has(String(t._id)));
+    const allCharges = round2(groupTotals.reduce((s, t) => s + t.charges, 0));
+    const allPayments = round2(groupTotals.reduce((s, t) => s + t.payments, 0));
 
     res.json({
       parties: rows,
       summary: {
         ledger,
+        group,
+        status,
+        completedCount,
         charges: allCharges,
         payments: allPayments,
         pending: round2(allCharges - allPayments),
-        partiesWithActivity: totals.length,
-        // Only worth a query while a search is narrowing the list; otherwise the list we
-        // just built is the answer.
-        partyCount: search ? await Party.countDocuments({ ledger }) : rows.length,
+        partiesWithActivity: groupTotals.length,
+        partyCount: groupIds.length,
       },
     });
   } catch (err) {
@@ -131,7 +179,8 @@ router.post('/', auth, async (req, res) => {
     const name = String(req.body.name || '').trim();
     const phone = String(req.body.phone || '').trim();
     if (!name) return res.status(400).json({ message: 'Name is required' });
-    if (!phone) return res.status(400).json({ message: 'Phone number is required' });
+    const others = req.body.others === true;
+    if (!phone && !others) return res.status(400).json({ message: 'Phone number is required' });
 
     const party = await Party.create({
       ledger,
@@ -139,6 +188,7 @@ router.post('/', auth, async (req, res) => {
       phone,
       nameLower: Party.normName(name),
       phoneDigits: Party.normPhone(phone),
+      others,
     });
     res.status(201).json(party);
   } catch (err) {
@@ -162,12 +212,25 @@ router.put('/:id', auth, async (req, res) => {
     }
     if (req.body.phone !== undefined) {
       const phone = String(req.body.phone).trim();
-      if (!phone) return res.status(400).json({ message: 'Phone number is required' });
       update.phone = phone;
-      update.phoneDigits = Party.normPhone(phone);
+      update.phoneDigits = phone ? Party.normPhone(phone) : '';
+    }
+    if (req.body.others !== undefined) {
+      update.others = req.body.others === true;
+      // Completed means nothing outside Others; untagging drops it.
+      if (!update.others) Object.assign(update, { completed: false, completedAt: null, completedBy: '' });
     }
     if (!mongoose.isValidObjectId(req.params.id)) {
       return res.status(404).json({ message: 'Person not found' });
+    }
+    // The phone may be empty only for someone tagged Others once this edit is applied,
+    // so untagging a person who has no number is refused too.
+    const current = await Party.findOne({ _id: req.params.id, ledger }).select('phone others');
+    if (!current) return res.status(404).json({ message: 'Person not found' });
+    const finalPhone = update.phone !== undefined ? update.phone : (current.phone || '');
+    const finalOthers = update.others !== undefined ? update.others : Boolean(current.others);
+    if (!finalPhone && !finalOthers) {
+      return res.status(400).json({ message: 'Phone number is required' });
     }
     const party = await Party.findOneAndUpdate(
       { _id: req.params.id, ledger },
@@ -181,6 +244,37 @@ router.put('/:id', auth, async (req, res) => {
       return res.status(400).json({ message: `Someone with that name is already on the ${ledger} list` });
     }
     res.status(400).json({ message: err.message });
+  }
+});
+
+// PATCH /api/parties/:id/complete { ledger, completed }
+// Marks an Others person completed (only once their balance is zero) or reopens them.
+router.patch('/:id/complete', auth, async (req, res) => {
+  const ledger = readLedger(req, res);
+  if (!ledger) return;
+  try {
+    const party = await findParty(req.params.id, ledger);
+    if (!party) return res.status(404).json({ message: 'Person not found' });
+    if (!party.others) {
+      return res.status(400).json({ message: 'Only people tagged Others can be marked completed' });
+    }
+    const completed = req.body.completed !== false;
+    if (completed) {
+      const pending = await pendingOf(party._id);
+      if (pending !== 0) {
+        return res.status(400).json({ message: `Still ${pending.toFixed(2)} pending. Settle it before marking completed.` });
+      }
+    }
+    const updated = await Party.findByIdAndUpdate(
+      party._id,
+      completed
+        ? { completed: true, completedAt: new Date(), completedBy: req.user.username }
+        : { completed: false, completedAt: null, completedBy: '' },
+      { new: true }
+    );
+    res.json(updated);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
   }
 });
 
@@ -279,6 +373,7 @@ router.post('/:id/entries', auth, async (req, res) => {
       entryDate,
       createdBy: req.user.username,
     });
+    await reopenIfOwing(party._id);
 
     res.status(201).json(shape(entry.toObject()));
   } catch (err) {
@@ -302,6 +397,7 @@ router.delete('/:id/entries/:entryId', auth, async (req, res) => {
       ledger,
     });
     if (!entry) return res.status(404).json({ message: 'Record not found' });
+    await reopenIfOwing(entry.party);
     res.json({ message: 'Deleted successfully' });
   } catch (err) {
     res.status(500).json({ message: err.message });

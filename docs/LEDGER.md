@@ -25,6 +25,26 @@ Neither ledger feeds the P/L tab, and that is correct: a loan is a balance-sheet
 not income or expense. Only the interest or the write-off would be, and neither is recorded
 here.
 
+## The Others tag
+
+A person can be tagged **Others** (a tick box on the person form). Tagged people are a group
+of their own: the list shows either everyone else or only the Others, never both, chosen by
+the People / Others switch above it, and the totals at the top of the tab cover only the
+group on screen. Adding someone while the Others list is showing tags them Others.
+
+`GET /api/parties?group=others` returns that group; without it, everyone not tagged.
+
+A phone number is required for ordinary people but optional for anyone tagged Others. A
+person with no number cannot be untagged until one is added.
+
+**Completed.** Once an Others person's balance is zero, "Mark completed" on their statement
+moves them out of the default Others list (Pending) into the Completed filter beside it.
+`PATCH /api/parties/:id/complete { ledger, completed }` refuses while anything is pending,
+and `completed:false` reopens. Adding or deleting a record that leaves a balance reopens
+them on its own, so nobody owing money hides under Completed. Untagging Others clears it.
+`GET /api/parties?group=others&status=completed` lists them; the summary carries
+`completedCount`.
+
 ## The debit and credit convention
 
 `LedgerEntry` stores what happened (`kind`) and which book it belongs to (`ledger`). The
