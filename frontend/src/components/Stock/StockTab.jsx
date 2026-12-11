@@ -8,15 +8,21 @@ import { exportStockMovementPDF } from '../../utils/pdf.js';
 // the row. The choice is a per-browser preference, so it lives in localStorage.
 const STOCK_COLUMNS = [
   { id: 'beginningStock', label: 'Beginning Stock (kg)' },
+  // Each side reads weight, money, then the rate those two give, next to each other.
   { id: 'monthPurchases', label: 'Purchases (kg)' },
-  { id: 'monthSales', label: 'Sales (kg)' },
   { id: 'purchaseValue', label: 'Purchased (Rs)' },
-  { id: 'saleValue', label: 'Sales (Rs)' },
   { id: 'avgPurchasePrice', label: 'Avg Purchase (Rs/kg)' },
+  { id: 'monthSales', label: 'Sales (kg)' },
+  { id: 'saleValue', label: 'Sales (Rs)' },
   { id: 'avgSalePrice', label: 'Avg Sale (Rs/kg)' },
+  // The month's difference, always sales minus purchases: in kg, in Rs, and the average
+  // of the two (the Rs difference divided by the kg difference).
+  { id: 'monthDiffWeight', label: 'Month Difference (kg)' },
+  { id: 'monthDiffValue', label: 'Month Difference (Rs)' },
+  { id: 'avgDiff', label: 'Avg Month Difference (Rs/kg)' },
   { id: 'remaining', label: 'Calculated Closing (kg)' },
   { id: 'realClosing', label: 'Real Closing Stock (kg)' },
-  { id: 'difference', label: 'Difference (kg)' },
+  { id: 'difference', label: 'Closing Difference (kg)' },
 ];
 
 const COLUMN_PREF_KEY = 'stockHiddenColumns';
@@ -34,6 +40,24 @@ function loadHiddenColumns() {
     return [];
   }
 }
+
+// What each column means and, for the calculated ones, how it is worked out. Shown in
+// the Equations section above the table. Keep in step with stockData below.
+const EQUATIONS = [
+  { col: 'Beginning Stock (kg)', meaning: 'Stock at the start of the month.', formula: "Last month's Real Closing Stock if it was set; otherwise all purchases (kg) − all sales (kg) before this month, never below 0" },
+  { col: 'Purchases (kg)', meaning: 'Weight bought this month.' },
+  { col: 'Purchased (Rs)', meaning: 'Money paid for those purchases.' },
+  { col: 'Avg Purchase (Rs/kg)', meaning: 'Average rate paid per kg.', formula: 'Purchased (Rs) ÷ Purchases (kg)' },
+  { col: 'Sales (kg)', meaning: 'Weight sold this month.' },
+  { col: 'Sales (Rs)', meaning: 'Money received for those sales.' },
+  { col: 'Avg Sale (Rs/kg)', meaning: 'Average rate received per kg.', formula: 'Sales (Rs) ÷ Sales (kg)' },
+  { col: 'Month Difference (kg)', meaning: 'How much more was sold than bought. Minus means stock built up.', formula: 'Sales (kg) − Purchases (kg)' },
+  { col: 'Month Difference (Rs)', meaning: 'How much more money came in from sales than went out on purchases.', formula: 'Sales (Rs) − Purchased (Rs)' },
+  { col: 'Avg Month Difference (Rs/kg)', meaning: 'The Rs difference per kg of difference. Blank when the kg difference is 0.', formula: 'Month Difference (Rs) ÷ Month Difference (kg)' },
+  { col: 'Calculated Closing (kg)', meaning: 'What should be left at month end, by the records.', formula: 'Beginning Stock + Purchases (kg) − Sales (kg)' },
+  { col: 'Real Closing Stock (kg)', meaning: 'What was actually counted at month end, entered by a super admin.' },
+  { col: 'Closing Difference (kg)', meaning: 'Gap between the count and the records. Minus means less stock than expected.', formula: 'Real Closing Stock − Calculated Closing' },
+];
 
 const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June',
   'July', 'August', 'September', 'October', 'November', 'December'];
@@ -193,10 +217,16 @@ export default function StockTab() {
       const avgPurchasePrice = monthPurchases > 0 ? purchaseValue / monthPurchases : null;
       const avgSalePrice = monthSales > 0 ? saleValue / monthSales : null;
 
+      const monthDiffWeight = monthSales - monthPurchases;
+      const monthDiffValue = saleValue - purchaseValue;
+      // Rs difference per kg of difference. Undefined when the kg difference is zero.
+      const avgDiff = monthDiffWeight !== 0 ? monthDiffValue / monthDiffWeight : null;
+
       const untouched = !beginningStock && !monthPurchases && !monthSales && realClosing === undefined;
       return {
         name, beginningStock, monthPurchases, monthSales, remaining, realClosing, untouched,
         purchaseValue, saleValue, avgPurchasePrice, avgSalePrice,
+        monthDiffWeight, monthDiffValue, avgDiff,
       };
     });
   }, [transactions, sales, materials, month, year, closingStocks, prevClosingStocks]);
@@ -298,6 +328,110 @@ export default function StockTab() {
     if (e.key === 'Escape') setEditing(null);
   };
 
+  // One cell per column, in STOCK_COLUMNS order, so the header, rows and totals can
+  // never fall out of step when columns are reordered or hidden.
+  const signedCell = (key, v) => (
+    <td key={key} style={{ textAlign: 'right', fontWeight: 600, color: v === null || v === 0 ? 'var(--text-muted)' : v > 0 ? '#15803d' : '#dc2626' }}>
+      {v === null ? '—' : `${v > 0 ? '+' : ''}${fmt(v)}`}
+    </td>
+  );
+  const renderCell = (id, row) => {
+    switch (id) {
+      case 'beginningStock': return (
+        <td key="beginningStock" style={{ textAlign: 'right', color: 'var(--text-muted)' }}>{fmt(row.beginningStock)}</td>
+      );
+      case 'monthPurchases': return (
+        <td key="monthPurchases" style={{ textAlign: 'right', color: '#15803d', fontWeight: 500 }}>{fmt(row.monthPurchases)}</td>
+      );
+      case 'purchaseValue': return (
+        <td key="purchaseValue" style={{ textAlign: 'right', color: '#15803d' }}>
+                      {row.monthPurchases ? fmt(row.purchaseValue) : <span style={{ color: 'var(--text-muted)' }}>—</span>}
+                    </td>
+      );
+      case 'avgPurchasePrice': return (
+        <td key="avgPurchasePrice" style={{ textAlign: 'right', color: 'var(--text-muted)' }}>
+                      {row.avgPurchasePrice !== null ? fmt(row.avgPurchasePrice) : '—'}
+                    </td>
+      );
+      case 'monthSales': return (
+        <td key="monthSales" style={{ textAlign: 'right', color: '#dc2626', fontWeight: 500 }}>{fmt(row.monthSales)}</td>
+      );
+      case 'saleValue': return (
+        <td key="saleValue" style={{ textAlign: 'right', color: '#dc2626' }}>
+                      {row.monthSales ? fmt(row.saleValue) : <span style={{ color: 'var(--text-muted)' }}>—</span>}
+                    </td>
+      );
+      case 'avgSalePrice': return (
+        <td key="avgSalePrice" style={{ textAlign: 'right', color: 'var(--text-muted)' }}>
+                      {row.avgSalePrice !== null ? fmt(row.avgSalePrice) : '—'}
+                    </td>
+      );
+      case 'monthDiffWeight': return signedCell('monthDiffWeight', row.monthPurchases || row.monthSales ? row.monthDiffWeight : null);
+      case 'monthDiffValue': return signedCell('monthDiffValue', row.monthPurchases || row.monthSales ? row.monthDiffValue : null);
+      case 'avgDiff': return signedCell('avgDiff', row.avgDiff);
+      case 'remaining': return (
+        <td key="remaining" style={{ textAlign: 'right', fontWeight: 700, color: row.remaining >= 0 ? 'var(--primary-dark)' : '#dc2626' }}>
+                      {fmt(row.remaining)}
+                    </td>
+      );
+      case 'realClosing': return (
+        <td key="realClosing" style={{ textAlign: 'right', padding: '8px 16px' }}>
+                      {isSuperAdmin ? (
+                        editing?.name === row.name ? (
+                          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 4 }}>
+                            <input
+                              ref={inputRef}
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              value={editing.value}
+                              onChange={(e) => setEditing({ ...editing, value: e.target.value })}
+                              onKeyDown={handleKeyDown}
+                              onBlur={handleSaveClosing}
+                              style={{ width: 110, marginBottom: 0, textAlign: 'right' }}
+                              disabled={saving}
+                            />
+                          </div>
+                        ) : (
+                          <div
+                            onClick={() => handleStartEdit(row.name, row.realClosing)}
+                            style={{
+                              cursor: 'pointer',
+                              fontWeight: 700,
+                              color: row.realClosing !== undefined ? '#0891b2' : 'var(--text-muted)',
+                              borderBottom: '1px dashed var(--border)',
+                              display: 'inline-block',
+                              minWidth: 60,
+                            }}
+                          >
+                            {row.realClosing !== undefined ? fmt(row.realClosing) : '—'}
+                          </div>
+                        )
+                      ) : (
+                        <span style={{ fontWeight: 700, color: row.realClosing !== undefined ? '#0891b2' : 'var(--text-muted)' }}>
+                          {row.realClosing !== undefined ? fmt(row.realClosing) : '—'}
+                        </span>
+                      )}
+                    </td>
+      );
+      case 'difference': return (
+        <td key="difference" style={{ textAlign: 'right', fontWeight: 700, padding: '8px 16px' }}>
+                      {row.realClosing !== undefined ? (() => {
+                        const diff = row.realClosing - row.remaining;
+                        return (
+                          <span style={{ color: diff === 0 ? 'var(--text-muted)' : diff > 0 ? '#15803d' : '#dc2626' }}>
+                            {diff > 0 ? '+' : ''}{fmt(diff)}
+                          </span>
+                        );
+                      })() : (
+                        <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}>—</span>
+                      )}
+                    </td>
+      );
+      default: return null;
+    }
+  };
+
   return (
     <div>
       {/* Month/Year selector */}
@@ -324,6 +458,36 @@ export default function StockTab() {
           </div>
         </div>
       </div>
+
+      {/* Equations: what each column means and how the calculated ones are worked out. */}
+      <details className="card" style={{ marginBottom: 16, padding: '12px 20px' }}>
+        <summary style={{ cursor: 'pointer', fontWeight: 600, fontSize: 15 }}>Equations</summary>
+        <div style={{ marginTop: 10, fontSize: 13, color: 'var(--text-muted)' }}>
+          All figures cover both yards for the selected month. Rejected purchases and sales are left out.
+        </div>
+        <div style={{ marginTop: 10, overflowX: 'auto' }}>
+          <table style={{ fontSize: 13 }}>
+            <thead>
+              <tr>
+                <th>Column</th>
+                <th>Meaning</th>
+                <th>Formula</th>
+              </tr>
+            </thead>
+            <tbody>
+              {EQUATIONS.map((e) => (
+                <tr key={e.col}>
+                  <td style={{ fontWeight: 600, whiteSpace: 'nowrap' }}>{e.col}</td>
+                  <td>{e.meaning}</td>
+                  <td style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 12 }}>
+                    {e.formula || <span style={{ color: 'var(--text-muted)' }}>Recorded</span>}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </details>
 
       {/* Purchases & sales report — collapsed until asked for */}
       <div className="card" style={{ marginBottom: 16 }}>
@@ -538,94 +702,7 @@ export default function StockTab() {
                 {stockData.map((row) => (
                   <tr key={row.name} style={row.untouched ? { color: 'var(--text-muted)' } : undefined}>
                     <td style={{ fontWeight: row.untouched ? 400 : 500 }}>{row.name}</td>
-                    {showCol('beginningStock') && (
-                      <td style={{ textAlign: 'right', color: 'var(--text-muted)' }}>{fmt(row.beginningStock)}</td>
-                    )}
-                    {showCol('monthPurchases') && (
-                      <td style={{ textAlign: 'right', color: '#15803d', fontWeight: 500 }}>{fmt(row.monthPurchases)}</td>
-                    )}
-                    {showCol('monthSales') && (
-                      <td style={{ textAlign: 'right', color: '#dc2626', fontWeight: 500 }}>{fmt(row.monthSales)}</td>
-                    )}
-                    {showCol('purchaseValue') && (
-                    <td style={{ textAlign: 'right', color: '#15803d' }}>
-                      {row.monthPurchases ? fmt(row.purchaseValue) : <span style={{ color: 'var(--text-muted)' }}>—</span>}
-                    </td>
-                    )}
-                    {showCol('saleValue') && (
-                    <td style={{ textAlign: 'right', color: '#dc2626' }}>
-                      {row.monthSales ? fmt(row.saleValue) : <span style={{ color: 'var(--text-muted)' }}>—</span>}
-                    </td>
-                    )}
-                    {showCol('avgPurchasePrice') && (
-                    <td style={{ textAlign: 'right', color: 'var(--text-muted)' }}>
-                      {row.avgPurchasePrice !== null ? fmt(row.avgPurchasePrice) : '—'}
-                    </td>
-                    )}
-                    {showCol('avgSalePrice') && (
-                    <td style={{ textAlign: 'right', color: 'var(--text-muted)' }}>
-                      {row.avgSalePrice !== null ? fmt(row.avgSalePrice) : '—'}
-                    </td>
-                    )}
-                    {showCol('remaining') && (
-                    <td style={{ textAlign: 'right', fontWeight: 700, color: row.remaining >= 0 ? 'var(--primary-dark)' : '#dc2626' }}>
-                      {fmt(row.remaining)}
-                    </td>
-                    )}
-                    {showCol('realClosing') && (
-                    <td style={{ textAlign: 'right', padding: '8px 16px' }}>
-                      {isSuperAdmin ? (
-                        editing?.name === row.name ? (
-                          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 4 }}>
-                            <input
-                              ref={inputRef}
-                              type="number"
-                              min="0"
-                              step="0.01"
-                              value={editing.value}
-                              onChange={(e) => setEditing({ ...editing, value: e.target.value })}
-                              onKeyDown={handleKeyDown}
-                              onBlur={handleSaveClosing}
-                              style={{ width: 110, marginBottom: 0, textAlign: 'right' }}
-                              disabled={saving}
-                            />
-                          </div>
-                        ) : (
-                          <div
-                            onClick={() => handleStartEdit(row.name, row.realClosing)}
-                            style={{
-                              cursor: 'pointer',
-                              fontWeight: 700,
-                              color: row.realClosing !== undefined ? '#0891b2' : 'var(--text-muted)',
-                              borderBottom: '1px dashed var(--border)',
-                              display: 'inline-block',
-                              minWidth: 60,
-                            }}
-                          >
-                            {row.realClosing !== undefined ? fmt(row.realClosing) : '—'}
-                          </div>
-                        )
-                      ) : (
-                        <span style={{ fontWeight: 700, color: row.realClosing !== undefined ? '#0891b2' : 'var(--text-muted)' }}>
-                          {row.realClosing !== undefined ? fmt(row.realClosing) : '—'}
-                        </span>
-                      )}
-                    </td>
-                    )}
-                    {showCol('difference') && (
-                    <td style={{ textAlign: 'right', fontWeight: 700, padding: '8px 16px' }}>
-                      {row.realClosing !== undefined ? (() => {
-                        const diff = row.realClosing - row.remaining;
-                        return (
-                          <span style={{ color: diff === 0 ? 'var(--text-muted)' : diff > 0 ? '#15803d' : '#dc2626' }}>
-                            {diff > 0 ? '+' : ''}{fmt(diff)}
-                          </span>
-                        );
-                      })() : (
-                        <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}>—</span>
-                      )}
-                    </td>
-                    )}
+                    {STOCK_COLUMNS.filter((c) => showCol(c.id)).map((c) => renderCell(c.id, row))}
                   </tr>
                 ))}
               </tbody>
@@ -633,7 +710,7 @@ export default function StockTab() {
                 <tr style={{ background: '#f8fafc' }}>
                   <td style={{ fontWeight: 600, padding: '10px 16px' }}>Total</td>
                   {/* Driven off the same column list as the header, so a hidden column
-                      cannot leave the totals row one cell out of step. The two averages
+                      cannot leave the totals row one cell out of step. The three averages
                       stay blank: a blended rate across different items means nothing. */}
                   {STOCK_COLUMNS.filter((c) => showCol(c.id)).map((c) => {
                     const cell = (value, color) => (
@@ -646,6 +723,11 @@ export default function StockTab() {
                       case 'monthSales': return cell(sum((r) => r.monthSales), '#dc2626');
                       case 'purchaseValue': return cell(sum((r) => r.purchaseValue), '#15803d');
                       case 'saleValue': return cell(sum((r) => r.saleValue), '#dc2626');
+                      case 'monthDiffWeight':
+                      case 'monthDiffValue': {
+                        const v = stockData.reduce((t, r) => t + r[c.id], 0);
+                        return cell(`${v > 0 ? '+' : ''}${fmt(v)}`, v > 0 ? '#15803d' : v < 0 ? '#dc2626' : 'var(--text-muted)');
+                      }
                       case 'remaining': return cell(sum((r) => r.remaining), 'var(--primary-dark)');
                       case 'realClosing':
                         return cell(

@@ -64,6 +64,12 @@ function SearchGlyph({ size = 16 }) {
 
 export default function LedgerTab({ ledger }) {
   const cfg = CONFIG[ledger];
+  // The Debit and Credit columns already tell a charge from a repayment, so the record's
+  // kind is named in brackets beside the column instead of as a badge on every row.
+  const sideNoun = {
+    debit: ledger === 'payable' ? cfg.paymentNoun : cfg.chargeNoun,
+    credit: ledger === 'payable' ? cfg.chargeNoun : cfg.paymentNoun,
+  };
   const { isSuperAdmin } = useAuth();
   // On a phone the statement and the forms become dialogs instead of a second pane.
   const narrow = useIsNarrow(900);
@@ -449,20 +455,14 @@ export default function LedgerTab({ ledger }) {
               style={{ padding: '12px 18px', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', gap: 12 }}
             >
               <div style={{ minWidth: 0 }}>
-                <span className="badge" style={{
-                  background: e.kind === 'charge' ? 'var(--danger-light)' : 'var(--primary-light)',
-                  color: e.kind === 'charge' ? 'var(--danger)' : 'var(--primary-dark)',
-                }}>
-                  {e.kind === 'charge' ? cfg.chargeNoun : cfg.paymentNoun}
-                </span>
                 {e.description && (
-                  <div style={{ fontSize: 13, color: 'var(--text-muted)', marginTop: 4 }}>{e.description}</div>
+                  <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>{e.description}</div>
                 )}
                 <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>{day(e.entryDate)}</div>
               </div>
               <div style={{ textAlign: 'right', flex: '0 0 auto' }}>
                 <div style={{ fontSize: 10, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                  {e.side}
+                  {e.side} ({sideNoun[e.side]})
                 </div>
                 <div style={{ fontWeight: 600 }}>{money(e.amount)}</div>
                 <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Bal {money(e.balance)}</div>
@@ -483,8 +483,8 @@ export default function LedgerTab({ ledger }) {
             <tr>
               <th>Date</th>
               <th>Details</th>
-              <th style={{ textAlign: 'right' }}>Debit</th>
-              <th style={{ textAlign: 'right' }}>Credit</th>
+              <th style={{ textAlign: 'right' }}>Debit ({sideNoun.debit})</th>
+              <th style={{ textAlign: 'right' }}>Credit ({sideNoun.credit})</th>
               <th style={{ textAlign: 'right' }}>Balance</th>
               {isSuperAdmin && <th />}
             </tr>
@@ -493,15 +493,7 @@ export default function LedgerTab({ ledger }) {
             {detail.entries.map((e) => (
               <tr key={e._id}>
                 <td style={{ whiteSpace: 'nowrap' }}>{day(e.entryDate)}</td>
-                <td>
-                  <span className="badge" style={{
-                    background: e.kind === 'charge' ? 'var(--danger-light)' : 'var(--primary-light)',
-                    color: e.kind === 'charge' ? 'var(--danger)' : 'var(--primary-dark)',
-                  }}>
-                    {e.kind === 'charge' ? cfg.chargeNoun : cfg.paymentNoun}
-                  </span>
-                  {e.description && <span style={{ marginLeft: 8, color: 'var(--text-muted)' }}>{e.description}</span>}
-                </td>
+                <td style={{ color: 'var(--text-muted)' }}>{e.description || '—'}</td>
                 <td style={{ textAlign: 'right' }}>{e.side === 'debit' ? money(e.amount) : ''}</td>
                 <td style={{ textAlign: 'right' }}>{e.side === 'credit' ? money(e.amount) : ''}</td>
                 <td style={{ textAlign: 'right', fontWeight: 600 }}>{money(e.balance)}</td>
