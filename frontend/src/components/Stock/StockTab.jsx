@@ -26,6 +26,7 @@ const STOCK_COLUMNS = [
   { id: 'realClosing', label: 'Real Closing Stock (kg)' },
   { id: 'realClosingValue', label: 'Real Closing Stock (Rs)' },
   { id: 'difference', label: 'Closing Difference (kg)' },
+  { id: 'differenceValue', label: 'Closing Difference (Rs)' },
 ];
 
 const COLUMN_PREF_KEY = 'stockHiddenColumns';
@@ -62,6 +63,7 @@ const EQUATIONS = [
   { col: 'Real Closing Stock (kg)', meaning: 'What was actually counted at month end, entered by a super admin.' },
   { col: 'Real Closing Stock (Rs)', meaning: 'Counted closing stock valued at the average month difference rate. Blank until a count is entered or when the rate is blank.', formula: 'Real Closing Stock (kg) × Avg Month Difference (Rs/kg)' },
   { col: 'Closing Difference (kg)', meaning: 'Gap between the count and the records. Minus means less stock than expected.', formula: 'Real Closing Stock − Calculated Closing' },
+  { col: 'Closing Difference (Rs)', meaning: 'That gap valued at the average month difference rate. Blank until a count is entered or when the rate is blank.', formula: 'Closing Difference (kg) × Avg Month Difference (Rs/kg)' },
 ];
 
 const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June',
@@ -233,12 +235,15 @@ export default function StockTab() {
       const remainingValue = avgDiff !== null ? round2(round2(remaining) * avgDiff) : null;
       const realClosingValue = avgDiff !== null && realClosing !== undefined
         ? round2(round2(realClosing) * avgDiff) : null;
+      // The kg gap as shown in Closing Difference (kg), times the on-screen rate.
+      const differenceValue = avgDiff !== null && realClosing !== undefined
+        ? round2(round2(realClosing - remaining) * avgDiff) : null;
 
       const untouched = !beginningStock && !monthPurchases && !monthSales && realClosing === undefined;
       return {
         name, beginningStock, monthPurchases, monthSales, remaining, realClosing, untouched,
         purchaseValue, saleValue, avgPurchasePrice, avgSalePrice,
-        monthDiffWeight, monthDiffValue, avgDiff, remainingValue, realClosingValue,
+        monthDiffWeight, monthDiffValue, avgDiff, remainingValue, realClosingValue, differenceValue,
       };
     });
   }, [transactions, sales, materials, month, year, closingStocks, prevClosingStocks]);
@@ -381,6 +386,7 @@ export default function StockTab() {
       case 'monthDiffWeight': return signedCell('monthDiffWeight', row.monthPurchases || row.monthSales ? row.monthDiffWeight : null);
       case 'monthDiffValue': return signedCell('monthDiffValue', row.monthPurchases || row.monthSales ? row.monthDiffValue : null);
       case 'avgDiff': return signedCell('avgDiff', row.avgDiff);
+      case 'differenceValue': return signedCell('differenceValue', row.differenceValue);
       case 'remainingValue':
       case 'realClosingValue': return (
         <td key={id} style={{ textAlign: 'right', color: row[id] === null ? 'var(--text-muted)' : undefined }}>
@@ -747,6 +753,11 @@ export default function StockTab() {
                         return cell(`${v > 0 ? '+' : ''}${fmt(v)}`, v > 0 ? '#15803d' : v < 0 ? '#dc2626' : 'var(--text-muted)');
                       }
                       case 'remaining': return cell(sum((r) => r.remaining), 'var(--primary-dark)');
+                      case 'differenceValue': {
+                        if (!stockData.some((r) => r.differenceValue !== null)) return cell('—', 'var(--text-muted)');
+                        const v = round2(stockData.reduce((t, r) => t + (r.differenceValue ?? 0), 0));
+                        return cell(`${v > 0 ? '+' : ''}${fmt(v)}`, v > 0 ? '#15803d' : v < 0 ? '#dc2626' : 'var(--text-muted)');
+                      }
                       // Adds only the rows that have a value; blank when none do.
                       case 'remainingValue':
                       case 'realClosingValue':
