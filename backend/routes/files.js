@@ -8,7 +8,7 @@ const multer = require('multer');
 const File = require('../models/File');
 const Folder = require('../models/Folder');
 const auth = require('../middleware/auth');
-const { accessibleFolderIds, canSeeFolder, superAdminOnly } = require('../services/folderAccess');
+const { accessibleFolderIds, uploadableFolderIds, canSeeFolder, superAdminOnly } = require('../services/folderAccess');
 
 const { UPLOAD_DIR } = require('../config/paths');
 
@@ -93,7 +93,9 @@ router.get('/', auth, async (req, res) => {
   }
 });
 
-router.post('/', auth, superAdminOnly, (req, res) => {
+// A super admin can add files anywhere; anyone else only to a folder they have been given
+// "Can add files" on (or one inside it). Never to the top level.
+router.post('/', auth, (req, res) => {
   upload.array('files')(req, res, async (uploadErr) => {
     const uploaded = req.files || [];
     if (uploadErr) {
@@ -107,6 +109,11 @@ router.post('/', auth, superAdminOnly, (req, res) => {
 
     try {
       const folder = await resolveFolder(req.body.folder);
+      const uploadable = await uploadableFolderIds(req.user);
+      if (uploadable !== null && (!folder || !uploadable.has(String(folder)))) {
+        await Promise.all(uploaded.map((f) => removeFromDisk(f.filename)));
+        return res.status(403).json({ message: 'You can only add files to folders you have been given upload access to' });
+      }
       // A custom name only makes sense for a single file; batches keep their filenames.
       const customName = uploaded.length === 1 ? (req.body.name || '').trim() : '';
       const docs = await File.insertMany(uploaded.map((f) => ({

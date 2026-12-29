@@ -5,7 +5,7 @@ const Folder = require('../models/Folder');
 const File = require('../models/File');
 const auth = require('../middleware/auth');
 const User = require('../models/User');
-const { accessibleFolderIds, superAdminOnly, isSuper } = require('../services/folderAccess');
+const { accessibleFolderIds, uploadableFolderIds, superAdminOnly, isSuper } = require('../services/folderAccess');
 
 const asObjectId = (v) => (v && v !== 'root' && mongoose.isValidObjectId(v) ? new mongoose.Types.ObjectId(v) : null);
 
@@ -25,13 +25,13 @@ async function descendantIds(id) {
 }
 
 // A super admin gets every folder with who it is shared with; anyone else gets only the
-// folders they can reach, without the sharing list.
+// folders they can reach, without the sharing lists but with canUpload for each.
 router.get('/', auth, async (req, res) => {
   try {
     if (isSuper(req.user)) return res.json(await Folder.find().sort({ name: 1 }));
-    const allowed = await accessibleFolderIds(req.user);
-    const folders = await Folder.find({ _id: { $in: [...allowed] } }, '-allowedUsers').sort({ name: 1 });
-    res.json(folders);
+    const [allowed, uploadable] = await Promise.all([accessibleFolderIds(req.user), uploadableFolderIds(req.user)]);
+    const folders = await Folder.find({ _id: { $in: [...allowed] } }, '-allowedUsers -uploadUsers').sort({ name: 1 }).lean();
+    res.json(folders.map((f) => ({ ...f, canUpload: uploadable.has(String(f._id)) })));
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
@@ -51,20 +51,23 @@ router.post('/', auth, superAdminOnly, async (req, res) => {
   }
 });
 
-// Who a folder is shared with. Replaces the whole list. Only normal admins can be given
-// access; a super admin already sees everything.
+// Who a folder is shared with: { users, uploaders }. Replaces both lists. `users` can view
+// and download; `uploaders` can also add files (anyone in it is given view access too).
+// Only normal admins can be given access; a super admin already has everything.
 router.put('/:id/access', auth, superAdminOnly, async (req, res) => {
   try {
     if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ message: 'Folder not found' });
     const ids = Array.isArray(req.body.users) ? req.body.users.filter((id) => mongoose.isValidObjectId(id)) : null;
     if (!ids) return res.status(400).json({ message: 'users must be a list of user ids' });
-    const users = await User.find({ _id: { $in: ids }, role: 'normal_admin' }, '_id').lean();
-    if (users.length !== new Set(ids.map(String)).size) {
+    const uploaders = Array.isArray(req.body.uploaders) ? req.body.uploaders.filter((id) => mongoose.isValidObjectId(id)).map(String) : [];
+    const everyone = [...new Set([...ids.map(String), ...uploaders])];
+    const users = await User.find({ _id: { $in: everyone }, role: 'normal_admin' }, '_id').lean();
+    if (users.length !== everyone.length) {
       return res.status(400).json({ message: 'Folders can only be shared with existing normal admins' });
     }
     const folder = await Folder.findByIdAndUpdate(
       req.params.id,
-      { allowedUsers: users.map((u) => u._id) },
+      { allowedUsers: users.map((u) => u._id), uploadUsers: [...new Set(uploaders)] },
       { new: true }
     );
     if (!folder) return res.status(404).json({ message: 'Folder not found' });

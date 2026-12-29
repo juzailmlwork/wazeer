@@ -6,8 +6,9 @@ const Folder = require('../models/Folder');
 // with them, and everything inside those: sharing a folder shares its subfolders too, at
 // any depth. Files at the top level, outside every folder, are never shared.
 //
-// Shared access is read-only. Creating, uploading, renaming, moving and deleting are all
-// super-admin-only; the routes enforce that separately.
+// Shared access is view-and-download, plus adding files for anyone a super admin has
+// ticked "Can add files" for on that folder (or a folder above it). Creating folders,
+// renaming, moving and deleting stay super-admin-only; the routes enforce that.
 
 const isSuper = (user) => user.role === 'super_admin';
 
@@ -15,12 +16,12 @@ const isSuper = (user) => user.role === 'super_admin';
 //
 // Folders are few (tens), so this reads them all and walks each one's ancestors in
 // memory rather than doing anything clever in the database.
-async function accessibleFolderIds(user) {
+async function accessibleFolderIds(user, field = 'allowedUsers') {
   if (isSuper(user)) return null;
 
-  const all = await Folder.find({}, 'parent allowedUsers').lean();
+  const all = await Folder.find({}, `parent ${field}`).lean();
   const byId = new Map(all.map((f) => [String(f._id), f]));
-  const sharedDirectly = (f) => (f.allowedUsers || []).some((u) => String(u) === String(user.id));
+  const sharedDirectly = (f) => (f[field] || []).some((u) => String(u) === String(user.id));
 
   const memo = new Map();
   const reachable = (id) => {
@@ -36,6 +37,9 @@ async function accessibleFolderIds(user) {
   return new Set(all.map((f) => String(f._id)).filter(reachable));
 }
 
+// The folders this user may add files to, or null for "all of them" (a super admin).
+const uploadableFolderIds = (user) => accessibleFolderIds(user, 'uploadUsers');
+
 // Whether a file in `folderId` (null = top level) is visible to someone with `allowed`.
 const canSeeFolder = (allowed, folderId) => allowed === null || (folderId != null && allowed.has(String(folderId)));
 
@@ -45,4 +49,4 @@ const superAdminOnly = (req, res, next) => {
   next();
 };
 
-module.exports = { accessibleFolderIds, canSeeFolder, superAdminOnly, isSuper };
+module.exports = { accessibleFolderIds, uploadableFolderIds, canSeeFolder, superAdminOnly, isSuper };

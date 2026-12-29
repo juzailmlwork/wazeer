@@ -81,7 +81,10 @@ router.delete('/:id', auth, superAdminOnly, async (req, res) => {
     await User.findByIdAndDelete(req.params.id);
     // Not needed for security (a deleted account cannot sign in), but keeps the sharing
     // lists in Files from naming people who no longer exist.
-    await Folder.updateMany({ allowedUsers: user._id }, { $pull: { allowedUsers: user._id } });
+    await Folder.updateMany(
+      { $or: [{ allowedUsers: user._id }, { uploadUsers: user._id }] },
+      { $pull: { allowedUsers: user._id, uploadUsers: user._id } }
+    );
     res.json({ message: 'Deleted successfully' });
   } catch (err) {
     res.status(500).json({ message: err.message });
