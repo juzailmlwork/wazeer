@@ -58,14 +58,14 @@ time.
 | **Expenses** | all | Expenses with an optional description, amount, tags, date and yard. Tag-wise PDF. |
 | **Income** | all | The same for income, with its own tags. |
 | **P/L** | super admin | Sales + income − purchases − expenses − salaries, for today, this month or a chosen range, by yard. PDF. |
-| **Items** | all | The materials: name, buying and selling price per kg, unit. |
-| **Suppliers** | all | Name and phone. |
-| **Customers** | all | Name and phone, both unique. |
+| **Items** | all | The materials: name, buying and selling price per kg, unit. **↓ Excel** downloads every item name (one column, "Item Name"). |
+| **Suppliers** | all | Name and phone. **📄 Reports**: a month or a year, for all suppliers or one, on screen and as a PDF. |
+| **Customers** | all | Name and phone, both unique. **📄 Reports** as on Suppliers. |
 | **Salary** | all | Pick or create an employee and add entries: date, yard, **number of days** (whole days) and amount. Monthly view and PDFs. Super admins see every pending entry, across all employees and months, at the top. |
 | **Stock** | super admin | Per material per month: opening stock, purchases, sales, calculated closing stock, the real closing stock counted on site, and the difference. Opening stock is last month's real closing stock if one was entered. |
-| **Files** | all | Folders of images (JPG, PNG, WEBP, GIF), PDFs and Word documents, up to 15 MB each. A super admin sees and manages everything, and shares folders with chosen normal admins (👥 on a folder). A normal admin sees only folders shared with them, and everything inside those, read-only: view and download, nothing else. Files at the top level are never shared. |
-| **Payable / Receivable** | all | Money we owe and money owed to us, per person, with a running balance. People tagged **Others** are listed, and totalled, only under the Others switch (phone optional; settled Others can be marked Completed and are then hidden behind a Completed filter). Records need approval like the other tabs. See [docs/LEDGER.md](docs/LEDGER.md). |
-| **FAR** | super admin | Fixed Asset Register. Assets with a category and subcategory (both required, both creatable), name, unique code, cost, purchase date and where kept. Search by name or code; filter by category, subcategory and location. `scripts/seed-far-sample.js` loads sample data, which the tab can remove in one step. |
+| **Files** | all | Folders of images (JPG, PNG, WEBP, GIF), PDFs and Word documents, up to 15 MB each. A super admin sees and manages everything, and shares folders with chosen normal admins (👥 on a folder). A normal admin sees only folders shared with them, and everything inside those: view and download, plus adding files where a super admin ticked **Can add files** for them (inherited by subfolders). Only a super admin renames, moves or deletes. Files at the top level are never shared. |
+| **Payable / Receivable** | all | Money we owe and money owed to us, per person, with a running balance. People tagged **Others** are listed, and totalled, only under the Others switch (phone optional; settled Others can be marked Completed and are then hidden behind a Completed filter). Records need approval like the other tabs. A Total (People + Others) box, and **📄 Reports**: everyone's balances, or one person's history, for People, Others or both over a period. Amounts are whole rupees. See [docs/LEDGER.md](docs/LEDGER.md). |
+| **FAR** | super admin | Fixed Asset Register. Assets with a category and subcategory (both required, both creatable), name, unique code, cost, purchase date and where kept. Search by name or code; filter by category, subcategory and location. Assets can be edited; categories and locations renamed. `scripts/seed-far-sample.js` loads sample data, which the tab can remove in one step. |
 | **Users** | super admin | Add users, reset passwords, delete. |
 | **Settings** | super admin | Download, restore and store backups remotely. See [docs/BACKUP.md](docs/BACKUP.md). |
 
