@@ -49,8 +49,11 @@ with the password `admin123`. Change both straight away.
 One VPS runs everything:
 
 - **pm2** keeps the backend and the frontend running, defined in
-  [ecosystem.config.js](ecosystem.config.js). The frontend is served by the **Vite dev
-  server**, not a production build.
+  [ecosystem.config.js](ecosystem.config.js). The frontend is a **production build**
+  (`npm run serve`: `vite build` then `vite preview` on 4200), rebuilt each time pm2 starts
+  it. After changing frontend code, `pm2 restart wazeer-frontend` (about 10 seconds). Never
+  point pm2 back at `npm run dev`: the dev server reloads every open page when a phone wakes
+  up or the code changes, which threw away unsaved work.
 - **nginx** sends `fwr.limecodelabs.com` to the frontend (4200) and `fwrbe.limecodelabs.com`
   to the backend (7201), with TLS from Certbot.
 - **cron** backs up the database and uploaded files to S3 every night at 23:50 Colombo time,

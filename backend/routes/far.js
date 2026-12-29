@@ -45,6 +45,21 @@ router.post('/categories', async (req, res) => {
   }
 });
 
+// Renames a category or subcategory. Assets point at it by id, so they follow the new name.
+router.put('/categories/:id', async (req, res) => {
+  try {
+    if (!isId(req.params.id)) return res.status(404).json({ message: 'Category not found' });
+    const name = String(req.body.name || '').trim();
+    if (!name) return res.status(400).json({ message: 'Name is required' });
+    const cat = await AssetCategory.findByIdAndUpdate(req.params.id, { name, nameLower: norm(name), isSample: false }, { new: true });
+    if (!cat) return res.status(404).json({ message: 'Category not found' });
+    res.json(cat);
+  } catch (err) {
+    if (err.code === 11000) return res.status(400).json({ message: 'That category already exists here' });
+    res.status(400).json({ message: err.message });
+  }
+});
+
 // Never cascades: a category with subcategories or assets is refused, so deleting one can
 // never silently orphan the register.
 router.delete('/categories/:id', async (req, res) => {
@@ -85,6 +100,20 @@ router.post('/locations', async (req, res) => {
   }
 });
 
+router.put('/locations/:id', async (req, res) => {
+  try {
+    if (!isId(req.params.id)) return res.status(404).json({ message: 'Location not found' });
+    const name = String(req.body.name || '').trim();
+    if (!name) return res.status(400).json({ message: 'Name is required' });
+    const loc = await AssetLocation.findByIdAndUpdate(req.params.id, { name, nameLower: norm(name), isSample: false }, { new: true });
+    if (!loc) return res.status(404).json({ message: 'Location not found' });
+    res.json(loc);
+  } catch (err) {
+    if (err.code === 11000) return res.status(400).json({ message: 'That location already exists' });
+    res.status(400).json({ message: err.message });
+  }
+});
+
 router.delete('/locations/:id', async (req, res) => {
   try {
     if (!isId(req.params.id)) return res.status(404).json({ message: 'Location not found' });
@@ -113,30 +142,31 @@ router.get('/assets', async (req, res) => {
   } catch (err) { fail(res, err); }
 });
 
-router.post('/assets', async (req, res) => {
-  try {
-    const { name, code, superCategory, subCategory, cost, purchaseDate, location } = req.body;
-    if (!String(name || '').trim()) return res.status(400).json({ message: 'Name is required' });
-    if (!String(code || '').trim()) return res.status(400).json({ message: 'Code is required' });
-    if (!isId(superCategory)) return res.status(400).json({ message: 'Choose a category' });
-    if (!isId(subCategory)) return res.status(400).json({ message: 'Choose a subcategory' });
-    if (!isId(location)) return res.status(400).json({ message: 'Choose where it is kept' });
-    const costN = Number(cost);
-    if (cost === '' || cost == null || !Number.isFinite(costN) || costN < 0) return res.status(400).json({ message: 'Cost must be a number, zero or more' });
-    const date = new Date(purchaseDate);
-    if (!purchaseDate || isNaN(date)) return res.status(400).json({ message: 'Purchase date is required' });
+// Checks an asset's fields for add and edit alike. Returns { error } or { fields }.
+async function readAsset(body) {
+  const { name, code, superCategory, subCategory, cost, purchaseDate, location } = body;
+  if (!String(name || '').trim()) return { error: 'Name is required' };
+  if (!String(code || '').trim()) return { error: 'Code is required' };
+  if (!isId(superCategory)) return { error: 'Choose a category' };
+  if (!isId(subCategory)) return { error: 'Choose a subcategory' };
+  if (!isId(location)) return { error: 'Choose where it is kept' };
+  const costN = Number(cost);
+  if (cost === '' || cost == null || !Number.isFinite(costN) || costN < 0) return { error: 'Cost must be a number, zero or more' };
+  const date = new Date(purchaseDate);
+  if (!purchaseDate || isNaN(date)) return { error: 'Purchase date is required' };
 
-    // The subcategory must sit under the chosen category, or the register contradicts itself.
-    const [sup, sub, loc] = await Promise.all([
-      AssetCategory.findById(superCategory).lean(),
-      AssetCategory.findById(subCategory).lean(),
-      AssetLocation.findById(location).lean(),
-    ]);
-    if (!sup || sup.parent) return res.status(400).json({ message: 'Choose a category' });
-    if (!sub || String(sub.parent) !== String(sup._id)) return res.status(400).json({ message: 'That subcategory is not under the chosen category' });
-    if (!loc) return res.status(400).json({ message: 'Choose where it is kept' });
+  // The subcategory must sit under the chosen category, or the register contradicts itself.
+  const [sup, sub, loc] = await Promise.all([
+    AssetCategory.findById(superCategory).lean(),
+    AssetCategory.findById(subCategory).lean(),
+    AssetLocation.findById(location).lean(),
+  ]);
+  if (!sup || sup.parent) return { error: 'Choose a category' };
+  if (!sub || String(sub.parent) !== String(sup._id)) return { error: 'That subcategory is not under the chosen category' };
+  if (!loc) return { error: 'Choose where it is kept' };
 
-    const asset = await Asset.create({
+  return {
+    fields: {
       name: String(name).trim(),
       code: String(code).trim(),
       codeLower: norm(code),
@@ -145,11 +175,39 @@ router.post('/assets', async (req, res) => {
       cost: costN,
       purchaseDate: date,
       location: loc._id,
-      createdBy: req.user.username,
-    });
-    const populated = await Asset.findById(asset._id)
-      .populate('superCategory', 'name').populate('subCategory', 'name').populate('location', 'name').lean();
-    res.status(201).json(populated);
+    },
+  };
+}
+
+const populateAsset = (id) => Asset.findById(id)
+  .populate('superCategory', 'name').populate('subCategory', 'name').populate('location', 'name').lean();
+
+router.post('/assets', async (req, res) => {
+  try {
+    const { error, fields } = await readAsset(req.body);
+    if (error) return res.status(400).json({ message: error });
+    const asset = await Asset.create({ ...fields, createdBy: req.user.username });
+    res.status(201).json(await populateAsset(asset._id));
+  } catch (err) {
+    if (err.code === 11000) return res.status(400).json({ message: 'Another asset already has that code' });
+    res.status(400).json({ message: err.message });
+  }
+});
+
+// Edits every field. An edited sample asset becomes a real one, so "Remove sample data"
+// can never take away something that was worked on.
+router.put('/assets/:id', async (req, res) => {
+  try {
+    if (!isId(req.params.id)) return res.status(404).json({ message: 'Asset not found' });
+    const { error, fields } = await readAsset(req.body);
+    if (error) return res.status(400).json({ message: error });
+    const asset = await Asset.findByIdAndUpdate(
+      req.params.id,
+      { ...fields, isSample: false, updatedBy: req.user.username },
+      { new: true, runValidators: true }
+    );
+    if (!asset) return res.status(404).json({ message: 'Asset not found' });
+    res.json(await populateAsset(asset._id));
   } catch (err) {
     if (err.code === 11000) return res.status(400).json({ message: 'Another asset already has that code' });
     res.status(400).json({ message: err.message });

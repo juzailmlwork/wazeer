@@ -3,6 +3,7 @@ const mongoose = require('mongoose');
 const router = express.Router();
 const Expense = require('../models/Expense');
 const auth = require('../middleware/auth');
+const { roundRs } = require('../services/precision');
 
 router.get('/', auth, async (req, res) => {
   try {
@@ -16,6 +17,7 @@ router.get('/', auth, async (req, res) => {
 router.post('/', auth, async (req, res) => {
   try {
     const { expenseDate, ...rest } = req.body;
+    rest.amount = roundRs(rest.amount); // whole rupees
     // Exactly one tag per record. The form enforces this too; the check here holds the
     // rule for any other caller.
     if (!Array.isArray(rest.tags) || rest.tags.length !== 1) {

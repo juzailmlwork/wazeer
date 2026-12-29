@@ -10,6 +10,9 @@ const folderSchema = new mongoose.Schema(
     // everything inside it. Super admins see every folder regardless. See
     // services/folderAccess.js.
     allowedUsers: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
+    // Of those, the ones who may also add files here (and in its subfolders). They still
+    // can't rename, move or delete anything; that stays super-admin-only.
+    uploadUsers: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
   },
   { timestamps: true }
 );

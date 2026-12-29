@@ -308,13 +308,18 @@ export default function FilesTab() {
     </>
   );
 
+  // A normal admin may add files only inside a folder they were given "Can add files" on
+  // (the server works that out, inheritance included, as canUpload). Never at the top level.
+  const canUploadHere = isSuperAdmin || Boolean(currentId && folders.find((f) => f._id === currentId)?.canUpload);
+  const sidePanel = !narrow && (isSuperAdmin || canUploadHere);
+
   return (
-    <div className={narrow || !isSuperAdmin ? undefined : 'split'} style={narrow || !isSuperAdmin ? undefined : { '--split-col': '320px' }}>
-      {/* Left: new folder + upload. On a phone these are dialogs instead. Shared access is
-          read-only, so a normal admin gets neither. */}
-      {!narrow && isSuperAdmin && (
+    <div className={sidePanel ? 'split' : undefined} style={sidePanel ? { '--split-col': '320px' } : undefined}>
+      {/* Left: new folder + upload. On a phone these are dialogs instead. Only a super admin
+          makes folders; uploading is also open to people given upload access here. */}
+      {sidePanel && (
         <div>
-          <div className="card" style={{ marginBottom: 16 }}>{folderFields}</div>
+          {isSuperAdmin && <div className="card" style={{ marginBottom: 16 }}>{folderFields}</div>}
           <div className="card">{uploadFields}</div>
         </div>
       )}
@@ -353,10 +358,10 @@ export default function FilesTab() {
                   {files.length} {files.length === 1 ? 'file' : 'files'}{!searching && subfolders.length ? ` · ${subfolders.length} folder${subfolders.length > 1 ? 's' : ''}` : ''}
                 </span>
                 {isSuperAdmin && (
-                  <>
-                    <button className="btn-ghost btn-sm" onClick={() => setFolderOpen(true)} style={{ whiteSpace: 'nowrap' }}>+ Folder</button>
-                    <button className="btn-primary btn-sm" onClick={() => setUploadOpen(true)} style={{ whiteSpace: 'nowrap' }}>+ Files</button>
-                  </>
+                  <button className="btn-ghost btn-sm" onClick={() => setFolderOpen(true)} style={{ whiteSpace: 'nowrap' }}>+ Folder</button>
+                )}
+                {canUploadHere && (
+                  <button className="btn-primary btn-sm" onClick={() => setUploadOpen(true)} style={{ whiteSpace: 'nowrap' }}>+ Files</button>
                 )}
               </>
             )}
@@ -431,7 +436,7 @@ export default function FilesTab() {
                 ? 'No files match your search.'
                 : subfolders.length
                   ? 'No files here — open a folder above.'
-                  : !isSuperAdmin
+                  : !isSuperAdmin && !canUploadHere
                     ? (folders.length ? 'Nothing here yet.' : 'No folders have been shared with you yet.')
                     : narrow ? 'Nothing here yet. Tap + Files to add some.' : 'Nothing here yet. Add files on the left.'}
             </div>
@@ -490,10 +495,12 @@ export default function FilesTab() {
   );
 }
 
-// Who can see a folder. Only normal admins are listed: a super admin sees everything.
+// Who can see a folder, and which of them can also add files. Only normal admins are
+// listed: a super admin already has everything.
 function ShareDialog({ folder, label, onClose, onSaved }) {
   const [users, setUsers] = useState(null);
   const [chosen, setChosen] = useState(() => new Set((folder.allowedUsers || []).map(String)));
+  const [uploaders, setUploaders] = useState(() => new Set((folder.uploadUsers || []).map(String)));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -503,17 +510,23 @@ function ShareDialog({ folder, label, onClose, onSaved }) {
       .catch((err) => setError(errMsg(err, 'Could not load users')));
   }, []);
 
-  const toggle = (id) => setChosen((prev) => {
-    const next = new Set(prev);
-    if (next.has(id)) next.delete(id); else next.add(id);
-    return next;
-  });
+  // Taking away view access takes away upload too; giving upload access gives view.
+  const toggle = (id) => {
+    const had = chosen.has(id);
+    setChosen((prev) => { const next = new Set(prev); if (had) next.delete(id); else next.add(id); return next; });
+    if (had) setUploaders((prev) => { const next = new Set(prev); next.delete(id); return next; });
+  };
+  const toggleUpload = (id) => {
+    const had = uploaders.has(id);
+    setUploaders((prev) => { const next = new Set(prev); if (had) next.delete(id); else next.add(id); return next; });
+    if (!had) setChosen((prev) => new Set(prev).add(id));
+  };
 
   const save = async () => {
     setSaving(true);
     setError('');
     try {
-      await api.put(`/folders/${folder._id}/access`, { users: [...chosen] });
+      await api.put(`/folders/${folder._id}/access`, { users: [...chosen], uploaders: [...uploaders] });
       await onSaved();
     } catch (err) {
       setError(errMsg(err, 'Could not save'));
@@ -526,7 +539,8 @@ function ShareDialog({ folder, label, onClose, onSaved }) {
       <h2 style={{ fontSize: 15, fontWeight: 600, marginBottom: 4 }}>Share "{folder.name}"</h2>
       <p style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 12 }}>
         {label}. The people ticked can open this folder and everything inside it, and view and
-        download its files. They cannot add, rename, move or delete anything.
+        download its files. Tick <strong>Can add files</strong> to let someone upload here too.
+        Nobody but a super admin can rename, move or delete anything.
       </p>
       {!users ? (
         <p style={{ fontSize: 13, color: 'var(--text-muted)' }}>{error || 'Loading…'}</p>
@@ -535,10 +549,16 @@ function ShareDialog({ folder, label, onClose, onSaved }) {
       ) : (
         <div style={{ display: 'grid', gap: 6, marginBottom: 12 }}>
           {users.map((u) => (
-            <label key={u._id} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 14, cursor: 'pointer' }}>
-              <input type="checkbox" checked={chosen.has(String(u._id))} onChange={() => toggle(String(u._id))} style={{ width: 'auto' }} />
-              <span>{u.name} <span style={{ color: 'var(--text-muted)', fontSize: 12 }}>@{u.username}</span></span>
-            </label>
+            <div key={u._id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 14, cursor: 'pointer', marginBottom: 0 }}>
+                <input type="checkbox" checked={chosen.has(String(u._id))} onChange={() => toggle(String(u._id))} style={{ width: 'auto' }} />
+                <span>{u.name} <span style={{ color: 'var(--text-muted)', fontSize: 12 }}>@{u.username}</span></span>
+              </label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, cursor: 'pointer', color: 'var(--text-muted)', marginBottom: 0 }}>
+                <input type="checkbox" checked={uploaders.has(String(u._id))} onChange={() => toggleUpload(String(u._id))} style={{ width: 'auto' }} />
+                Can add files
+              </label>
+            </div>
           ))}
         </div>
       )}

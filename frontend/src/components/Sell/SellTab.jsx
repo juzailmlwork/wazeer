@@ -2,19 +2,25 @@ import { useState, useEffect, useMemo } from 'react';
 import api from '../../api/index.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import useIsNarrow from '../../hooks/useIsNarrow.js';
+import useDraft from '../../hooks/useDraft.js';
+import SearchableSelect from '../SearchableSelect.jsx';
+import { oneDecimalInput, wholeInput, round1, roundRs, round2, fmtRs } from '../../utils/numbers.js';
 
 export default function SellTab() {
   const { user } = useAuth();
   const [materials, setMaterials] = useState([]);
   const [customers, setCustomers] = useState([]);
-  const [cart, setCart] = useState([]);
+  // The cart, party, date and yard survive a page reload (see hooks/useDraft.js), so a
+  // phone waking up or a dropped connection no longer loses a half-built sell.
+  const draftKey = `sell:${user?.username || ''}`;
+  const [cart, setCart] = useDraft(`${draftKey}:cart`, []);
   // On a phone this panel sits above the material grid, so it starts collapsed and the
   // bar carries the running count and total. On a desktop it is a side panel that blocks
   // nothing, so it always stays open and the toggle is not rendered at all.
   const narrow = useIsNarrow(900);
   const [cartCollapsed, setCartCollapsed] = useState(true);
   const showCart = !narrow || !cartCollapsed;
-  const [selectedCustomer, setSelectedCustomer] = useState('');
+  const [selectedCustomer, setSelectedCustomer] = useDraft(`${draftKey}:party`, '');
   const [modal, setModal] = useState(null);
   const [weight, setWeight] = useState('');
   const [overridePrice, setOverridePrice] = useState('');
@@ -22,11 +28,12 @@ export default function SellTab() {
   const [saving, setSaving] = useState(false);
   const [successMsg, setSuccessMsg] = useState('');
   const [search, setSearch] = useState('');
-  const [txDate, setTxDate] = useState(() => {
+  // The date and yard still reset when leaving the tab, as before; only a reload keeps them.
+  const [txDate, setTxDate] = useDraft(`${draftKey}:date`, () => {
     const now = new Date();
     return `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')}`;
-  });
-  const [yard, setYard] = useState('hospital');
+  }, { forgetOnLeave: true });
+  const [yard, setYard] = useDraft(`${draftKey}:yard`, 'hospital', { forgetOnLeave: true });
 
   useEffect(() => { fetchData(); }, []);
 
@@ -36,7 +43,8 @@ export default function SellTab() {
       setMaterials(matRes.data);
       setCustomers(custRes.data);
       const other = custRes.data.find((c) => c.name === 'Other');
-      if (other) setSelectedCustomer(other._id);
+      // Default to Other, unless a saved draft already picked someone.
+      if (other) setSelectedCustomer((cur) => cur || other._id);
     } finally {
       setLoading(false);
     }
@@ -55,8 +63,9 @@ export default function SellTab() {
   };
 
   const calculatedPrice = useMemo(() => {
-    if (!modal || !weight) return '0.00';
-    return (Number(weight) * modal.material.sellingPrice).toFixed(2);
+    // Whole rupees: prices carry no cents.
+    if (!modal || !weight) return '0';
+    return String(roundRs(Number(weight) * modal.material.sellingPrice));
   }, [modal, weight]);
 
   const grandTotal = useMemo(
@@ -66,13 +75,14 @@ export default function SellTab() {
 
   const addToCart = () => {
     if (!weight || Number(weight) <= 0) return;
-    const totalPrice = overridePrice !== '' ? Number(overridePrice) : Number(calculatedPrice);
+    const totalPrice = roundRs(overridePrice !== '' ? overridePrice : calculatedPrice);
+    const addWeight = round1(weight);
     const existing = cart.findIndex((item) => item.materialId === modal.material._id);
 
     if (existing >= 0) {
       const updated = [...cart];
-      const mergedWeight = Number(updated[existing].weight) + Number(weight);
-      const mergedTotal = (Number(updated[existing].totalPrice) || 0) + totalPrice;
+      const mergedWeight = round1(Number(updated[existing].weight) + addWeight);
+      const mergedTotal = roundRs((Number(updated[existing].totalPrice) || 0) + totalPrice);
       updated[existing] = {
         ...updated[existing],
         weight: mergedWeight,
@@ -86,8 +96,8 @@ export default function SellTab() {
         {
           materialId: modal.material._id,
           materialName: modal.material.name,
-          weight: Number(weight),
-          pricePerKg: Number(weight) > 0 ? totalPrice / Number(weight) : modal.material.sellingPrice,
+          weight: addWeight,
+          pricePerKg: addWeight > 0 ? totalPrice / addWeight : modal.material.sellingPrice,
           unit: modal.material.unit,
           totalPrice,
         },
@@ -118,7 +128,7 @@ export default function SellTab() {
     setCart((prev) =>
       prev.map((item) =>
         item.materialId === materialId
-          ? { ...item, totalPrice: newPrice, pricePerKg: rateFor(item.weight, newPrice) }
+          ? { ...item, totalPrice: wholeInput(newPrice), pricePerKg: rateFor(item.weight, wholeInput(newPrice)) }
           : item
       )
     );
@@ -130,12 +140,13 @@ export default function SellTab() {
     setCart((prev) =>
       prev.map((item) => {
         if (item.materialId !== materialId) return item;
-        const w = Number(newWeight);
+        const typed = oneDecimalInput(newWeight);
+        const w = Number(typed);
         const rate = Number(item.pricePerKg) || 0;
         return {
           ...item,
-          weight: newWeight,
-          totalPrice: w > 0 ? Number((w * rate).toFixed(2)) : 0,
+          weight: typed,
+          totalPrice: w > 0 ? roundRs(w * rate) : 0,
         };
       })
     );
@@ -150,14 +161,15 @@ export default function SellTab() {
         items: cart.map((item) => ({
           material: item.materialId,
           materialName: item.materialName,
-          weight: Number(item.weight) || 0,
-          pricePerKg: Number(item.pricePerKg) || 0,
-          totalPrice: Number(item.totalPrice) || 0,
+          weight: round1(item.weight),
+          // The rate is an average of the two typed figures, so it keeps 2 decimals.
+          pricePerKg: round2(item.pricePerKg),
+          totalPrice: roundRs(item.totalPrice),
           unit: item.unit,
         })),
         customer: selectedCustomer || null,
         customerName: customer?.name || null,
-        grandTotal,
+        grandTotal: roundRs(grandTotal),
         createdBy: user.username,
         transactionDate: txDate,
         yard,
@@ -232,7 +244,7 @@ export default function SellTab() {
                 <span style={{ marginLeft: 'auto', fontSize: 13, color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
                   {cart.length} item{cart.length === 1 ? '' : 's'}{' · '}
                   <strong style={{ color: 'var(--primary-dark)' }}>
-                    {grandTotal.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                    {fmtRs(grandTotal)}
                   </strong>
                 </span>
               )}
@@ -276,7 +288,7 @@ export default function SellTab() {
                     <input
                       type="number"
                       min="0"
-                      step="0.01"
+                      step="0.1"
                       aria-label={`Weight of ${item.materialName}`}
                       value={item.weight}
                       onChange={(e) => updateCartItemWeight(item.materialId, e.target.value)}
@@ -287,7 +299,7 @@ export default function SellTab() {
                   <input
                     type="number"
                     min="0"
-                    step="0.01"
+                    step="1"
                     aria-label={`Total for ${item.materialName}`}
                     value={item.totalPrice}
                     onChange={(e) => updateCartItemPrice(item.materialId, e.target.value)}
@@ -334,18 +346,20 @@ export default function SellTab() {
 
         <div className="form-group" style={{ marginBottom: 14 }}>
           <label>Customer</label>
-          <select value={selectedCustomer} onChange={(e) => setSelectedCustomer(e.target.value)}>
-            <option value="">— Select customer —</option>
-            {customers.map((c) => (
-              <option key={c._id} value={c._id}>{c.name}</option>
-            ))}
-          </select>
+          {/* Type to filter, instead of scrolling the whole list on a phone. */}
+          <SearchableSelect
+            value={selectedCustomer}
+            onChange={setSelectedCustomer}
+            clearable={false}
+            placeholder="— Select customer —"
+            options={customers.map((c) => ({ value: c._id, label: c.name }))}
+          />
         </div>
 
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '12px 0', borderTop: '2px solid var(--border)', marginBottom: 14 }}>
           <span style={{ fontWeight: 600 }}>Grand Total</span>
           <span style={{ fontWeight: 700, fontSize: 20, color: 'var(--primary-dark)' }}>
-            {grandTotal.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+            {fmtRs(grandTotal)}
           </span>
         </div>
 
@@ -384,11 +398,11 @@ export default function SellTab() {
               <label>Weight (kg)</label>
               <input
                 type="number"
-                placeholder="0.00"
+                placeholder="0.0"
                 min="0"
-                step="0.01"
+                step="0.1"
                 value={weight}
-                onChange={(e) => { setWeight(e.target.value); setOverridePrice(''); }}
+                onChange={(e) => { setWeight(oneDecimalInput(e.target.value)); setOverridePrice(''); }}
                 autoFocus
               />
             </div>
@@ -406,9 +420,9 @@ export default function SellTab() {
                 type="number"
                 placeholder={calculatedPrice}
                 min="0"
-                step="0.01"
+                step="1"
                 value={overridePrice}
-                onChange={(e) => setOverridePrice(e.target.value)}
+                onChange={(e) => setOverridePrice(wholeInput(e.target.value))}
               />
             </div>
 

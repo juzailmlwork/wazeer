@@ -3,6 +3,10 @@ import api from '../../api/index.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import useIsNarrow from '../../hooks/useIsNarrow.js';
 import ApproveAllDialog from '../ApproveAllDialog.jsx';
+import useDraft from '../../hooks/useDraft.js';
+import { wholeInput } from '../../utils/numbers.js';
+import SearchableSelect from '../SearchableSelect.jsx';
+import { exportLedgerBalancesPDF, exportLedgerStatementPDF } from '../../utils/pdf.js';
 
 // Both tabs are the same screen with the debit and credit sides swapped, so they share one
 // component. Everything that differs between them lives here.
@@ -63,7 +67,23 @@ function StatusBadge({ status }) {
   );
 }
 
-const money = (n) => Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+// Whole rupees: Payable/Receivable carries no cents.
+// The report periods offered in the Reports dialog.
+const REPORT_MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+function reportRange({ period, from, to }) {
+  const now = new Date();
+  const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  if (period === 'month') return { from: ymd(new Date(now.getFullYear(), now.getMonth(), 1)), to: todayStr(), label: `${REPORT_MONTHS[now.getMonth()]} ${now.getFullYear()}` };
+  if (period === 'lastMonth') {
+    const s = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    return { from: ymd(s), to: ymd(new Date(now.getFullYear(), now.getMonth(), 0)), label: `${REPORT_MONTHS[s.getMonth()]} ${s.getFullYear()}` };
+  }
+  if (period === 'year') return { from: `${now.getFullYear()}-01-01`, to: todayStr(), label: `${now.getFullYear()}` };
+  if (period === 'all') return { from: '', to: todayStr(), label: `All records up to ${day(todayStr())}` };
+  return { from, to, label: `${from} to ${to}` };
+}
+
+const money = (n) => Math.round(Number(n || 0)).toLocaleString('en-US');
 const day = (d) => new Date(d).toLocaleDateString();
 
 function SearchGlyph({ size = 16 }) {
@@ -83,7 +103,7 @@ export default function LedgerTab({ ledger }) {
     debit: ledger === 'payable' ? cfg.paymentNoun : cfg.chargeNoun,
     credit: ledger === 'payable' ? cfg.chargeNoun : cfg.paymentNoun,
   };
-  const { isSuperAdmin } = useAuth();
+  const { isSuperAdmin, user } = useAuth();
   // On a phone the statement and the forms become dialogs instead of a second pane.
   const narrow = useIsNarrow(900);
 
@@ -100,13 +120,15 @@ export default function LedgerTab({ ledger }) {
   const [status, setStatus] = useState('open');
   const completedView = othersView && status === 'completed';
 
-  const [selectedId, setSelectedId] = useState(null);
+  // The open person and any half-filled form survive a page reload (hooks/useDraft.js).
+  const draftKey = `ledger:${ledger}:${user?.username || ''}`;
+  const [selectedId, setSelectedId] = useDraft(`${draftKey}:selected`, null);
   const [detail, setDetail] = useState(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [reload, setReload] = useState(0);
 
-  const [personForm, setPersonForm] = useState(null);
-  const [entryForm, setEntryForm] = useState(null);
+  const [personForm, setPersonForm] = useDraft(`${draftKey}:personForm`, null);
+  const [entryForm, setEntryForm] = useDraft(`${draftKey}:entryForm`, null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -235,6 +257,73 @@ export default function LedgerTab({ ledger }) {
       refresh();
     } catch (err) {
       alert(err.response?.data?.message || 'Failed to delete');
+    }
+  };
+
+  /* ---------- reports ---------- */
+
+  // kind: 'all' (everyone's balances, no individual records) or 'person' (one person's
+  // history). group: People, Others or everyone.
+  const [report, setReport] = useState(null);
+  const [reportPeople, setReportPeople] = useState([]);
+  const [reportBusy, setReportBusy] = useState(false);
+
+  const openReport = () => {
+    setError('');
+    setReport({ kind: 'all', group: othersView ? 'others' : 'main', period: 'month', from: todayStr(), to: todayStr(), partyId: '' });
+  };
+
+  // Everyone in the chosen group for the person picker, completed Others included.
+  useEffect(() => {
+    if (!report || report.kind !== 'person') return;
+    const calls = [];
+    if (report.group !== 'others') calls.push(api.get('/parties', { params: { ledger, group: 'main' } }));
+    if (report.group !== 'main') {
+      calls.push(api.get('/parties', { params: { ledger, group: 'others' } }));
+      calls.push(api.get('/parties', { params: { ledger, group: 'others', status: 'completed' } }));
+    }
+    Promise.all(calls)
+      .then((res) => setReportPeople(res.flatMap((r) => r.data.parties).sort((a, b) => a.name.localeCompare(b.name))))
+      .catch(() => setReportPeople([]));
+  }, [report?.kind, report?.group, ledger]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const groupLabelOf = (g) => (g === 'others' ? 'Others' : g === 'main' ? 'People' : 'Everyone');
+  const debitLabel = `Debit (${sideNoun.debit})`;
+  const creditLabel = `Credit (${sideNoun.credit})`;
+
+  const downloadReport = async (e) => {
+    e.preventDefault();
+    setError('');
+    const range = reportRange(report);
+    if (report.period === 'custom' && (!range.from || !range.to || range.from > range.to)) {
+      setError('The start date must be on or before the end date.');
+      return;
+    }
+    if (report.kind === 'person' && !report.partyId) {
+      setError('Choose a person.');
+      return;
+    }
+    setReportBusy(true);
+    try {
+      const params = { ledger, group: report.group, to: range.to };
+      if (range.from) params.from = range.from;
+      if (report.kind === 'person') params.party = report.partyId;
+      const { data } = await api.get('/parties/report', { params });
+      if (report.kind === 'person') {
+        exportLedgerStatementPDF({ heading: cfg.heading, periodLabel: range.label, statement: data.statement, debitLabel, creditLabel });
+      } else {
+        if (data.people.length === 0) { setError('Nobody had a balance or any records in this period.'); return; }
+        exportLedgerBalancesPDF({
+          heading: cfg.heading, groupLabel: groupLabelOf(report.group), periodLabel: range.label, rows: data.people,
+          addedLabel: cfg.chargesLabel.replace('Total ', '').replace(/^./, (c) => c.toUpperCase()),
+          repaidLabel: cfg.paymentsLabel.replace('Total ', '').replace(/^./, (c) => c.toUpperCase()),
+        });
+      }
+      setReport(null);
+    } catch (err) {
+      setError(err.response?.data?.message || 'Could not make the report');
+    } finally {
+      setReportBusy(false);
     }
   };
 
@@ -372,6 +461,13 @@ export default function LedgerTab({ ledger }) {
           {summary ? money(summary.pending) : '—'}
         </div>
         <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>{cfg.totalLabel}{othersView ? (completedView ? ' · Others · Completed' : ' · Others') : ''}</div>
+      </div>
+      {/* Everyone on this ledger, whichever list is showing. */}
+      <div className="card" style={{ padding: '14px 18px' }}>
+        <div style={{ fontSize: 22, fontWeight: 700, color: cfg.accent }}>
+          {summary ? money(summary.combinedPending) : '—'}
+        </div>
+        <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>Total (People + Others)</div>
       </div>
       <div className="card" style={{ padding: '14px 18px' }}>
         <div style={{ fontSize: 22, fontWeight: 700 }}>{summary ? money(summary.charges) : '—'}</div>
@@ -676,6 +772,81 @@ export default function LedgerTab({ ledger }) {
     </>
   );
 
+  const choice = (current, id, label, set) => (
+    <button
+      key={id}
+      type="button"
+      onClick={() => set(id)}
+      style={{
+        flex: 1, padding: '6px 4px', fontSize: 13, borderRadius: 6, cursor: 'pointer',
+        fontWeight: current === id ? 600 : 400,
+        background: current === id ? 'var(--primary)' : 'transparent',
+        color: current === id ? 'white' : 'var(--text-muted)',
+        border: current === id ? '1px solid var(--primary)' : '1px solid var(--border)',
+      }}
+    >
+      {label}
+    </button>
+  );
+
+  const reportDialog = report && (
+    <Dialog onClose={() => !reportBusy && setReport(null)} width={440}>
+      <h2 style={{ fontSize: 17, fontWeight: 700, marginBottom: 4 }}>{cfg.heading} report</h2>
+      <p style={{ color: 'var(--text-muted)', fontSize: 13, marginBottom: 14 }}>Downloads as a PDF. Rejected records are left out.</p>
+      <form onSubmit={downloadReport}>
+        <div className="form-group" style={{ marginBottom: 12 }}>
+          <label>Report</label>
+          <div style={{ display: 'flex', gap: 6 }}>
+            {choice(report.kind, 'all', 'All people (balances)', (v) => setReport({ ...report, kind: v }))}
+            {choice(report.kind, 'person', 'One person (history)', (v) => setReport({ ...report, kind: v }))}
+          </div>
+        </div>
+        <div className="form-group" style={{ marginBottom: 12 }}>
+          <label>Who</label>
+          <div style={{ display: 'flex', gap: 6 }}>
+            {[['main', 'People'], ['others', 'Others'], ['all', 'Both']].map(([id, label]) =>
+              choice(report.group, id, label, (v) => setReport({ ...report, group: v, partyId: '' })))}
+          </div>
+        </div>
+        {report.kind === 'person' && (
+          <div className="form-group" style={{ marginBottom: 12 }}>
+            <label>Person</label>
+            <SearchableSelect
+              value={report.partyId}
+              onChange={(v) => setReport({ ...report, partyId: v })}
+              clearable={false}
+              placeholder="— Choose a person —"
+              options={reportPeople.map((p) => ({ value: p._id, label: `${p.name}${p.others && report.group === 'all' ? ' (Others)' : ''}${p.completed ? ' ✓' : ''}` }))}
+            />
+          </div>
+        )}
+        <div className="form-group" style={{ marginBottom: 12 }}>
+          <label>Period</label>
+          <select value={report.period} onChange={(e) => setReport({ ...report, period: e.target.value })}>
+            <option value="month">This month</option>
+            <option value="lastMonth">Last month</option>
+            <option value="year">This year</option>
+            <option value="all">All time</option>
+            <option value="custom">Choose dates…</option>
+          </select>
+        </div>
+        {report.period === 'custom' && (
+          <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
+            <input type="date" value={report.from} max={report.to} onChange={(e) => setReport({ ...report, from: e.target.value })} />
+            <input type="date" value={report.to} min={report.from} onChange={(e) => setReport({ ...report, to: e.target.value })} />
+          </div>
+        )}
+        {error && <div style={{ color: 'var(--danger)', fontSize: 13, marginBottom: 10 }}>{error}</div>}
+        <div style={{ display: 'flex', gap: 8 }}>
+          <button type="submit" className="btn-primary" style={{ flex: 1 }} disabled={reportBusy}>
+            {reportBusy ? 'Making…' : '↓ Download PDF'}
+          </button>
+          <button type="button" className="btn-ghost" onClick={() => setReport(null)} disabled={reportBusy}>Cancel</button>
+        </div>
+      </form>
+    </Dialog>
+  );
+
   const personDialog = personForm && (
     <Dialog onClose={() => setPersonForm(null)} width={360}>
       <h2 style={{ fontSize: 16, fontWeight: 600, marginBottom: 16 }}>
@@ -743,11 +914,11 @@ export default function LedgerTab({ ledger }) {
           <label>Amount</label>
           <input
             type="number"
-            step="0.01"
-            min="0.01"
-            placeholder="0.00"
+            step="1"
+            min="1"
+            placeholder="0"
             value={entryForm.amount}
-            onChange={(e) => setEntryForm({ ...entryForm, amount: e.target.value })}
+            onChange={(e) => setEntryForm({ ...entryForm, amount: wholeInput(e.target.value) })}
             required
             autoFocus
           />
@@ -783,9 +954,12 @@ export default function LedgerTab({ ledger }) {
 
   return (
     <>
-      <div style={{ marginBottom: 16 }}>
-        <h1 style={{ fontSize: 20, fontWeight: 700 }}>{cfg.heading}</h1>
-        <p style={{ color: 'var(--text-muted)', fontSize: 13 }}>{cfg.blurb}</p>
+      <div style={{ marginBottom: 16, display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
+        <div>
+          <h1 style={{ fontSize: 20, fontWeight: 700 }}>{cfg.heading}</h1>
+          <p style={{ color: 'var(--text-muted)', fontSize: 13 }}>{cfg.blurb}</p>
+        </div>
+        <button className="btn-ghost btn-sm" style={{ flex: '0 0 auto' }} onClick={openReport}>📄 Reports</button>
       </div>
 
       {awaitingPanel}
@@ -818,6 +992,7 @@ export default function LedgerTab({ ledger }) {
 
       {personDialog}
       {entryDialog}
+      {reportDialog}
 
       {approveAllOpen && (
         <ApproveAllDialog

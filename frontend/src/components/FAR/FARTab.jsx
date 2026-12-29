@@ -98,7 +98,17 @@ export default function FARTab() {
     setSuccessMsg('');
     setSaving(true);
     try {
-      const { data } = await api.post('/far/assets', { ...form, cost: form.cost === '' ? '' : Number(form.cost) });
+      const body = { ...form, cost: form.cost === '' ? '' : Number(form.cost) };
+      if (form.id) {
+        const { data } = await api.put(`/far/assets/${form.id}`, body);
+        setAssets((prev) => prev.map((a) => (a._id === data._id ? data : a)).sort((a, b) => a.code.localeCompare(b.code)));
+        setForm(emptyForm());
+        setFormOpen(false);
+        setSuccessMsg(`Saved ${data.code}.`);
+        setTimeout(() => setSuccessMsg(''), 3000);
+        return;
+      }
+      const { data } = await api.post('/far/assets', body);
       setAssets((prev) => [...prev, data].sort((a, b) => a.code.localeCompare(b.code)));
       // Category, subcategory, location and date stay as they were: assets are usually
       // entered in batches of the same kind.
@@ -111,6 +121,26 @@ export default function FARTab() {
       setSaving(false);
     }
   };
+
+  // Loads an asset into the form for editing. On a phone the form opens as a dialog.
+  const editAsset = (a) => {
+    setError('');
+    setSuccessMsg('');
+    setForm({
+      id: a._id,
+      name: a.name,
+      code: a.code,
+      superCategory: a.superCategory?._id || '',
+      subCategory: a.subCategory?._id || '',
+      cost: String(a.cost),
+      purchaseDate: String(a.purchaseDate).slice(0, 10),
+      location: a.location?._id || '',
+    });
+    setFormOpen(true);
+    // On a desktop the form is at the top left; bring it into view.
+    if (!narrow) window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+  const cancelEdit = () => { setForm(emptyForm()); setError(''); setFormOpen(false); };
 
   const deleteAsset = async (a) => {
     if (!confirm(`Delete ${a.code} — ${a.name}? This cannot be undone.`)) return;
@@ -152,7 +182,7 @@ export default function FARTab() {
 
   const formFields = (
     <>
-      <h2 style={{ fontSize: 16, fontWeight: 600, marginBottom: 16 }}>Add Asset</h2>
+      <h2 style={{ fontSize: 16, fontWeight: 600, marginBottom: 16 }}>{form.id ? `Edit Asset · ${form.code}` : 'Add Asset'}</h2>
       {successMsg && (
         <div style={{ background: 'var(--primary-light)', color: 'var(--primary-dark)', padding: '10px 12px', borderRadius: 8, marginBottom: 12, fontSize: 13, fontWeight: 500 }}>
           ✓ {successMsg}
@@ -202,9 +232,12 @@ export default function FARTab() {
           </select>
         </div>
         {error && <p className="error-msg" style={{ marginBottom: 10 }}>{error}</p>}
-        <button type="submit" className="btn-primary" style={{ width: '100%' }} disabled={saving}>
-          {saving ? 'Saving...' : 'Add Asset'}
-        </button>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <button type="submit" className="btn-primary" style={{ flex: 1 }} disabled={saving}>
+            {saving ? 'Saving...' : form.id ? 'Save Changes' : 'Add Asset'}
+          </button>
+          {form.id && <button type="button" className="btn-ghost" onClick={cancelEdit}>Cancel</button>}
+        </div>
       </form>
       <button className="btn-ghost btn-sm" style={{ width: '100%', marginTop: 12 }} onClick={() => setManageOpen(true)}>
         Manage categories & locations
@@ -244,7 +277,7 @@ export default function FARTab() {
             <option value="">All locations</option>
             {locations.map((l) => <option key={l._id} value={l._id}>{l.name}</option>)}
           </select>
-          {narrow && <button className="btn-primary btn-sm" onClick={() => { setError(''); setFormOpen(true); }}>+ Add</button>}
+          {narrow && <button className="btn-primary btn-sm" onClick={() => { setError(''); setForm(emptyForm()); setFormOpen(true); }}>+ Add</button>}
         </div>
 
         {sampleCount > 0 && (
@@ -287,7 +320,10 @@ export default function FARTab() {
                     <td style={{ fontSize: 13 }}>{a.location?.name || '—'}</td>
                     <td style={{ fontSize: 13, color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>{new Date(a.purchaseDate).toLocaleDateString()}</td>
                     <td style={{ textAlign: 'right', fontWeight: 600, whiteSpace: 'nowrap' }}>{money(a.cost)}</td>
-                    <td><button className="btn-danger btn-sm" onClick={() => deleteAsset(a)}>Delete</button></td>
+                    <td style={{ whiteSpace: 'nowrap' }}>
+                      <button className="btn-ghost btn-sm" onClick={() => editAsset(a)} style={{ marginRight: 4 }}>Edit</button>
+                      <button className="btn-danger btn-sm" onClick={() => deleteAsset(a)}>Delete</button>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -297,7 +333,7 @@ export default function FARTab() {
       </div>
 
       {narrow && formOpen && (
-        <Overlay onClose={() => setFormOpen(false)}>{formFields}</Overlay>
+        <Overlay onClose={cancelEdit}>{formFields}</Overlay>
       )}
 
       {manageOpen && (
@@ -327,7 +363,7 @@ function Overlay({ children, onClose, width = 380 }) {
   );
 }
 
-// Lists every category, subcategory and location, each deletable. The server refuses one
+// Lists every category, subcategory and location, each renamable and deletable. The server refuses one
 // that is still in use and says why.
 function ManageDialog({ supers, subsOf, locations, onClose, onChanged }) {
   const remove = async (path, label) => {
@@ -349,6 +385,19 @@ function ManageDialog({ supers, subsOf, locations, onClose, onChanged }) {
       alert(errMsg(err, 'Could not add'));
     }
   };
+  const rename = async (path, current) => {
+    const name = prompt('New name', current);
+    if (!name || !name.trim() || name.trim() === current) return;
+    try {
+      await api.put(path, { name: name.trim() });
+      await onChanged();
+    } catch (err) {
+      alert(errMsg(err, 'Could not rename'));
+    }
+  };
+  const pen = (onClick) => (
+    <button onClick={onClick} title="Rename" style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)', fontSize: 14, lineHeight: 1, padding: '0 4px' }}>✎</button>
+  );
   const x = (onClick) => (
     <button onClick={onClick} title="Delete" style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--danger)', fontSize: 16, lineHeight: 1, padding: '0 4px' }}>×</button>
   );
@@ -366,13 +415,17 @@ function ManageDialog({ supers, subsOf, locations, onClose, onChanged }) {
             <span>{s.name}</span>
             <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
               <button className="btn-ghost btn-sm" onClick={() => add('/far/categories', { parent: s._id }, `New subcategory under ${s.name}`)}>+ Sub</button>
+              {pen(() => rename(`/far/categories/${s._id}`, s.name))}
               {x(() => remove(`/far/categories/${s._id}`, s.name))}
             </span>
           </div>
           {subsOf(s._id).map((c) => (
             <div key={c._id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 13, paddingLeft: 16, color: 'var(--text-muted)' }}>
               <span>› {c.name}</span>
-              {x(() => remove(`/far/categories/${c._id}`, c.name))}
+              <span>
+                {pen(() => rename(`/far/categories/${c._id}`, c.name))}
+                {x(() => remove(`/far/categories/${c._id}`, c.name))}
+              </span>
             </div>
           ))}
         </div>
@@ -384,7 +437,10 @@ function ManageDialog({ supers, subsOf, locations, onClose, onChanged }) {
       {locations.map((l) => (
         <div key={l._id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 14 }}>
           <span>{l.name}</span>
-          {x(() => remove(`/far/locations/${l._id}`, l.name))}
+          <span>
+            {pen(() => rename(`/far/locations/${l._id}`, l.name))}
+            {x(() => remove(`/far/locations/${l._id}`, l.name))}
+          </span>
         </div>
       ))}
       <button className="btn-ghost btn-sm" onClick={() => add('/far/locations', {}, 'New location name')} style={{ marginTop: 8 }}>+ Location</button>

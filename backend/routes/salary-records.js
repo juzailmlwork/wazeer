@@ -3,6 +3,7 @@ const router = express.Router();
 const mongoose = require('mongoose');
 const SalaryRecord = require('../models/SalaryRecord');
 const auth = require('../middleware/auth');
+const { roundRs } = require('../services/precision');
 
 const superAdminOnly = (req, res, next) => {
   if (req.user.role !== 'super_admin') return res.status(403).json({ message: 'Only super admin can approve' });
@@ -47,7 +48,7 @@ router.post('/', auth, async (req, res) => {
       employeeName,
       date: new Date(date),
       days: dayCount,
-      amount: Number(amount),
+      amount: roundRs(amount), // whole rupees
       yard,
       createdBy: req.user.username,
       status: isSuper ? 'approved' : 'pending',

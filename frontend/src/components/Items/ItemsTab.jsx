@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, memo } from 'react';
 import api from '../../api/index.js';
 import useIsNarrow from '../../hooks/useIsNarrow.js';
 import { useAuth } from '../../context/AuthContext.jsx';
+import { downloadXlsx } from '../../utils/xlsx.js';
 
 export default function ItemsTab() {
   const { isSuperAdmin } = useAuth();
@@ -181,6 +182,18 @@ export default function ItemsTab() {
             <span style={{ color: 'var(--text-muted)', fontSize: 13 }}>
               {materials.length} items{narrow ? '' : ' · click a price to edit'}
             </span>
+            {/* One column, "Item Name", every item in alphabetical order. Nothing else. */}
+            <button
+              className="btn-ghost btn-sm"
+              disabled={materials.length === 0}
+              onClick={() => downloadXlsx(
+                [['Item Name'], ...materials.map((m) => m.name).sort((a, b) => a.localeCompare(b)).map((n) => [n])],
+                `items-${new Date().toISOString().slice(0, 10)}.xlsx`,
+                'Items',
+              )}
+            >
+              ↓ Excel
+            </button>
             {narrow && (
               <button className="btn-primary btn-sm" onClick={openAddForm}>+ Add</button>
             )}
