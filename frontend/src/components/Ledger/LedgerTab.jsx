@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import api from '../../api/index.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import useIsNarrow from '../../hooks/useIsNarrow.js';
+import ApproveAllDialog from '../ApproveAllDialog.jsx';
 
 // Both tabs are the same screen with the debit and credit sides swapped, so they share one
 // component. Everything that differs between them lives here.
@@ -50,6 +51,18 @@ const todayStr = () => {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 };
 
+// Same colours as the Status badges on the other tabs.
+function StatusBadge({ status }) {
+  const style = status === 'approved' ? { background: '#dcfce7', color: '#15803d' }
+    : status === 'rejected' ? { background: 'var(--danger-light)', color: 'var(--danger)' }
+    : { background: '#fef9c3', color: '#a16207' };
+  return (
+    <span className="badge" style={{ ...style, fontSize: 11 }}>
+      {status === 'approved' ? 'Approved' : status === 'rejected' ? 'Rejected' : 'Pending'}
+    </span>
+  );
+}
+
 const money = (n) => Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const day = (d) => new Date(d).toLocaleDateString();
 
@@ -97,6 +110,12 @@ export default function LedgerTab({ ledger }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
+  // Records on this ledger awaiting approval, across everyone (People and Others).
+  const [awaiting, setAwaiting] = useState([]);
+  const [awaitingOpen, setAwaitingOpen] = useState(false);
+  const [approveAllOpen, setApproveAllOpen] = useState(false);
+  const [approvingAll, setApprovingAll] = useState(false);
+
   const loadList = useCallback(async () => {
     const params = { ledger, group };
     if (othersView) params.status = status;
@@ -121,6 +140,12 @@ export default function LedgerTab({ ledger }) {
       .catch(() => setDetail(null))
       .finally(() => setDetailLoading(false));
   }, [selectedId, ledger, reload]);
+
+  useEffect(() => {
+    api.get('/parties/pending-entries', { params: { ledger } })
+      .then(({ data }) => setAwaiting(data))
+      .catch(() => setAwaiting([]));
+  }, [ledger, reload]);
 
   const searching = Boolean(search.trim());
   // Everyone the server returned belongs to this ledger, so the list shows all of them.
@@ -213,7 +238,132 @@ export default function LedgerTab({ ledger }) {
     }
   };
 
+  /* ---------- approval ---------- */
+
+  // Each takes the record itself, so it works from the statement and from the queue.
+  const approveEntry = async (entry) => {
+    try {
+      await api.patch(`/parties/${entry.party}/entries/${entry._id}/approve`, { ledger });
+      refresh();
+    } catch (err) {
+      alert(err.response?.data?.message || 'Could not approve');
+    }
+  };
+
+  // Rejecting keeps the record, marked Rejected and out of every balance. It can be
+  // approved again later; deleting it is a separate step.
+  const rejectEntry = async (entry) => {
+    if (!confirm('Reject this record? It stays on the statement but no longer counts toward the balance.')) return;
+    try {
+      await api.patch(`/parties/${entry.party}/entries/${entry._id}/reject`, { ledger });
+      refresh();
+    } catch (err) {
+      alert(err.response?.data?.message || 'Could not reject');
+    }
+  };
+
+  const approveAll = async () => {
+    setApprovingAll(true);
+    try {
+      const { data } = await api.patch('/parties/entries/approve-many', { ledger, ids: awaiting.map((e) => e._id) });
+      setApproveAllOpen(false);
+      refresh();
+      if (data.approved !== data.requested) {
+        alert(`Approved ${data.approved} of ${data.requested}. The rest had already been decided by someone else.`);
+      }
+    } catch (err) {
+      alert(err.response?.data?.message || 'Could not approve');
+    } finally {
+      setApprovingAll(false);
+    }
+  };
+
+  // Approve / Reject / Delete for a super admin, the same choices as on the other tabs.
+  const entryActions = (e, compact) => {
+    if (!isSuperAdmin) return null;
+    const del = compact
+      ? <button className="btn-ghost btn-sm" onClick={() => deleteEntry(e)} aria-label="Delete record" title="Delete">×</button>
+      : <button className="btn-danger btn-sm" onClick={() => deleteEntry(e)}>Delete</button>;
+    return (
+      <div style={{ display: 'flex', gap: 4, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+        {e.status === 'pending' && (
+          <>
+            <button className="btn-primary btn-sm" onClick={() => approveEntry(e)}>Approve</button>
+            <button className="btn-danger btn-sm" onClick={() => rejectEntry(e)}>Reject</button>
+          </>
+        )}
+        {e.status === 'rejected' && (
+          <button className="btn-ghost btn-sm" onClick={() => approveEntry(e)}>Approve</button>
+        )}
+        {e.status !== 'pending' && del}
+      </div>
+    );
+  };
+
   /* ---------- pieces ---------- */
+
+  // The approval queue. Everyone sees how many records are waiting; a super admin can
+  // open it and decide them here without hunting through each person's statement.
+  const awaitingPanel = awaiting.length > 0 && (
+    <div className="card" style={{ marginBottom: 16, padding: 0, overflow: 'hidden', borderLeft: '4px solid var(--warning)' }}>
+      <div style={{ padding: '12px 18px', display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+        <div style={{ fontSize: 20, fontWeight: 700, color: 'var(--warning)' }}>{awaiting.length}</div>
+        <div style={{ fontSize: 13, color: 'var(--text-muted)', flex: 1, minWidth: 160 }}>
+          {awaiting.length === 1 ? 'record' : 'records'} awaiting approval
+          {' · '}{money(awaiting.reduce((s, e) => s + e.amount, 0))}
+        </div>
+        <button className="btn-ghost btn-sm" onClick={() => setAwaitingOpen((o) => !o)}>
+          {awaitingOpen ? 'Hide' : 'Review'}
+        </button>
+        {isSuperAdmin && (
+          <button className="btn-primary btn-sm" onClick={() => setApproveAllOpen(true)}>
+            Approve all ({awaiting.length})
+          </button>
+        )}
+      </div>
+      {awaitingOpen && (
+        <div style={{ borderTop: '1px solid var(--border)', overflowX: 'auto' }}>
+          <table>
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Person</th>
+                <th>Type</th>
+                <th>Details</th>
+                <th>Added by</th>
+                <th style={{ textAlign: 'right' }}>Amount</th>
+                {isSuperAdmin && <th />}
+              </tr>
+            </thead>
+            <tbody>
+              {awaiting.map((e) => (
+                <tr key={e._id}>
+                  <td style={{ whiteSpace: 'nowrap' }}>{day(e.entryDate)}</td>
+                  <td>
+                    <button
+                      type="button"
+                      className="btn-ghost btn-sm"
+                      style={{ padding: 0, border: 'none', fontWeight: 600, textAlign: 'left' }}
+                      onClick={() => { if (e.partyOthers !== othersView) { setGroup(e.partyOthers ? 'others' : 'main'); setStatus('open'); } setSelectedId(e.party); }}
+                      title="Open this person's statement"
+                    >
+                      {e.partyName}
+                    </button>
+                    {e.partyOthers && <span style={{ fontSize: 11, color: '#6d28d9', marginLeft: 6 }}>Others</span>}
+                  </td>
+                  <td style={{ whiteSpace: 'nowrap' }}>{e.side === 'debit' ? 'Debit' : 'Credit'} ({sideNoun[e.side]})</td>
+                  <td style={{ color: 'var(--text-muted)' }}>{e.description || '—'}</td>
+                  <td style={{ color: 'var(--text-muted)', fontSize: 13 }}>{e.createdBy || '—'}</td>
+                  <td style={{ textAlign: 'right', fontWeight: 600, whiteSpace: 'nowrap' }}>{money(e.amount)}</td>
+                  {isSuperAdmin && <td style={{ whiteSpace: 'nowrap' }}>{entryActions(e, true)}</td>}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
 
   const totalsStrip = (
     <div className="stat-grid" style={{ marginBottom: 20 }}>
@@ -345,6 +495,9 @@ export default function LedgerTab({ ledger }) {
                 <span style={{ display: 'block', fontSize: 11, color: 'var(--text-muted)' }}>
                   {p.entryCount} {p.entryCount === 1 ? 'record' : 'records'}
                 </span>
+                {p.awaitingApproval > 0 && (
+                  <span style={{ display: 'block', fontSize: 11, color: '#a16207' }}>{p.awaitingApproval} awaiting approval</span>
+                )}
               </span>
             </button>
           ))}
@@ -376,6 +529,9 @@ export default function LedgerTab({ ledger }) {
                   <div style={{ fontSize: 11, color: 'var(--text-muted)', fontWeight: 400 }}>
                     {p.entryCount} {p.entryCount === 1 ? 'record' : 'records'}
                   </div>
+                  {p.awaitingApproval > 0 && (
+                    <div style={{ fontSize: 11, color: '#a16207', fontWeight: 400 }}>{p.awaitingApproval} awaiting approval</div>
+                  )}
                 </td>
               </tr>
             ))}
@@ -408,8 +564,10 @@ export default function LedgerTab({ ledger }) {
             <button
               className="btn-primary btn-sm"
               onClick={() => setCompleted(detail.party, true)}
-              disabled={detail.summary.pending !== 0}
-              title={detail.summary.pending !== 0 ? 'Settle the pending amount first' : 'All paid: move to Completed'}
+              disabled={detail.summary.pending !== 0 || detail.summary.awaitingApproval > 0}
+              title={detail.summary.pending !== 0 ? 'Settle the pending amount first'
+                : detail.summary.awaitingApproval > 0 ? 'Some records are still awaiting approval'
+                : 'All paid: move to Completed'}
             >
               ✓ Mark completed
             </button>
@@ -455,6 +613,7 @@ export default function LedgerTab({ ledger }) {
               style={{ padding: '12px 18px', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', gap: 12 }}
             >
               <div style={{ minWidth: 0 }}>
+                {e.status !== 'approved' && <div style={{ marginBottom: 4 }}><StatusBadge status={e.status} /></div>}
                 {e.description && (
                   <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>{e.description}</div>
                 )}
@@ -464,11 +623,9 @@ export default function LedgerTab({ ledger }) {
                 <div style={{ fontSize: 10, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
                   {e.side} ({sideNoun[e.side]})
                 </div>
-                <div style={{ fontWeight: 600 }}>{money(e.amount)}</div>
+                <div style={{ fontWeight: 600, ...(e.status === 'rejected' ? { textDecoration: 'line-through', color: 'var(--text-muted)' } : {}) }}>{money(e.amount)}</div>
                 <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Bal {money(e.balance)}</div>
-                {isSuperAdmin && (
-                  <button className="btn-ghost btn-sm" style={{ marginTop: 6 }} onClick={() => deleteEntry(e)}>Delete</button>
-                )}
+                {isSuperAdmin && <div style={{ marginTop: 6 }}>{entryActions(e, false)}</div>}
               </div>
             </div>
           ))}
@@ -483,6 +640,7 @@ export default function LedgerTab({ ledger }) {
             <tr>
               <th>Date</th>
               <th>Details</th>
+              <th>Status</th>
               <th style={{ textAlign: 'right' }}>Debit ({sideNoun.debit})</th>
               <th style={{ textAlign: 'right' }}>Credit ({sideNoun.credit})</th>
               <th style={{ textAlign: 'right' }}>Balance</th>
@@ -491,23 +649,21 @@ export default function LedgerTab({ ledger }) {
           </thead>
           <tbody>
             {detail.entries.map((e) => (
-              <tr key={e._id}>
+              <tr key={e._id} style={e.status === 'rejected' ? { color: 'var(--text-muted)' } : undefined}>
                 <td style={{ whiteSpace: 'nowrap' }}>{day(e.entryDate)}</td>
                 <td style={{ color: 'var(--text-muted)' }}>{e.description || '—'}</td>
-                <td style={{ textAlign: 'right' }}>{e.side === 'debit' ? money(e.amount) : ''}</td>
-                <td style={{ textAlign: 'right' }}>{e.side === 'credit' ? money(e.amount) : ''}</td>
+                <td><StatusBadge status={e.status} /></td>
+                {/* A rejected amount is struck through: it is listed but counts for nothing. */}
+                <td style={{ textAlign: 'right', textDecoration: e.status === 'rejected' ? 'line-through' : undefined }}>{e.side === 'debit' ? money(e.amount) : ''}</td>
+                <td style={{ textAlign: 'right', textDecoration: e.status === 'rejected' ? 'line-through' : undefined }}>{e.side === 'credit' ? money(e.amount) : ''}</td>
                 <td style={{ textAlign: 'right', fontWeight: 600 }}>{money(e.balance)}</td>
-                {isSuperAdmin && (
-                  <td style={{ textAlign: 'right' }}>
-                    <button className="btn-ghost btn-sm" onClick={() => deleteEntry(e)} aria-label="Delete record">×</button>
-                  </td>
-                )}
+                {isSuperAdmin && <td style={{ whiteSpace: 'nowrap' }}>{entryActions(e, true)}</td>}
               </tr>
             ))}
           </tbody>
           <tfoot>
             <tr style={{ borderTop: '2px solid var(--border)' }}>
-              <td colSpan={2} style={{ fontWeight: 700, paddingTop: 8 }}>Pending</td>
+              <td colSpan={3} style={{ fontWeight: 700, paddingTop: 8 }}>Pending</td>
               <td colSpan={2} />
               <td style={{ textAlign: 'right', fontWeight: 700, color: cfg.accent, paddingTop: 8 }}>
                 {money(detail.summary.pending)}
@@ -632,6 +788,8 @@ export default function LedgerTab({ ledger }) {
         <p style={{ color: 'var(--text-muted)', fontSize: 13 }}>{cfg.blurb}</p>
       </div>
 
+      {awaitingPanel}
+
       {totalsStrip}
 
       {narrow ? (
@@ -660,6 +818,19 @@ export default function LedgerTab({ ledger }) {
 
       {personDialog}
       {entryDialog}
+
+      {approveAllOpen && (
+        <ApproveAllDialog
+          rows={awaiting}
+          scope={`every pending record on ${cfg.heading}`}
+          noun="record"
+          amountKey="amount"
+          labelOf={(e) => `${e.partyName}${e.description ? ` · ${e.description}` : ''}`}
+          busy={approvingAll}
+          onConfirm={approveAll}
+          onCancel={() => setApproveAllOpen(false)}
+        />
+      )}
     </>
   );
 }

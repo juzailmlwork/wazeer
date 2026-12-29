@@ -47,7 +47,19 @@ const shape = (e) => ({
   entryDate: e.entryDate,
   createdBy: e.createdBy || '',
   createdAt: e.createdAt,
+  // Records from before approval existed were backfilled as approved.
+  status: e.status || 'approved',
+  approvedBy: e.approvedBy || null,
+  rejectedBy: e.rejectedBy || null,
 });
+
+// Rejected records stay on the statement but count toward nothing.
+const COUNTED = { status: { $ne: 'rejected' } };
+const superAdminOnly = (req, res, verb) => {
+  if (req.user.role === 'super_admin') return true;
+  res.status(403).json({ message: `Only super admin can ${verb}` });
+  return false;
+};
 
 // GET /api/parties?ledger=payable&search=foo&group=others
 // The directory for one ledger with each person's running totals attached, so the list
@@ -66,7 +78,7 @@ const groupFilter = (group, status) => {
 // What a person still owes or is owed: charges minus payments.
 async function pendingOf(partyId) {
   const [t] = await LedgerEntry.aggregate([
-    { $match: { party: new mongoose.Types.ObjectId(String(partyId)) } },
+    { $match: { party: new mongoose.Types.ObjectId(String(partyId)), ...COUNTED } },
     {
       $group: {
         _id: null,
@@ -111,13 +123,14 @@ router.get('/', auth, async (req, res) => {
       // sorting the whole directory in memory.
       Party.find(filter).sort({ nameLower: 1 }).lean(),
       LedgerEntry.aggregate([
-        { $match: { ledger } },
+        { $match: { ledger, ...COUNTED } },
         {
           $group: {
             _id: '$party',
             charges: { $sum: { $cond: [{ $eq: ['$kind', 'charge'] }, '$amount', 0] } },
             payments: { $sum: { $cond: [{ $eq: ['$kind', 'payment'] }, '$amount', 0] } },
             entryCount: { $sum: 1 },
+            awaiting: { $sum: { $cond: [{ $eq: ['$status', 'pending'] }, 1, 0] } },
           },
         },
       ]),
@@ -142,6 +155,8 @@ router.get('/', auth, async (req, res) => {
         payments,
         pending: round2(charges - payments),
         entryCount: t?.entryCount || 0,
+        // Records of this person's still waiting for a super admin.
+        awaitingApproval: t?.awaiting || 0,
       };
     });
 
@@ -260,6 +275,12 @@ router.patch('/:id/complete', auth, async (req, res) => {
     }
     const completed = req.body.completed !== false;
     if (completed) {
+      const awaiting = await LedgerEntry.countDocuments({ party: party._id, status: 'pending' });
+      if (awaiting) {
+        return res.status(400).json({
+          message: `${awaiting} record${awaiting === 1 ? ' is' : 's are'} still awaiting approval. Approve or reject ${awaiting === 1 ? 'it' : 'them'} first.`,
+        });
+      }
       const pending = await pendingOf(party._id);
       if (pending !== 0) {
         return res.status(400).json({ message: `Still ${pending.toFixed(2)} pending. Settle it before marking completed.` });
@@ -325,6 +346,8 @@ router.get('/:id/entries', auth, async (req, res) => {
     let charges = 0;
     let payments = 0;
     const rows = entries.map((e) => {
+      // A rejected record is listed in place but leaves the running balance untouched.
+      if (e.status === 'rejected') return { ...shape(e), balance };
       balance = round2(balance + (e.kind === 'charge' ? e.amount : -e.amount));
       if (e.kind === 'charge') charges = round2(charges + e.amount);
       else payments = round2(payments + e.amount);
@@ -335,7 +358,13 @@ router.get('/:id/entries', auth, async (req, res) => {
       party,
       ledger,
       entries: rows,
-      summary: { charges, payments, pending: round2(charges - payments), entryCount: rows.length },
+      summary: {
+        charges,
+        payments,
+        pending: round2(charges - payments),
+        entryCount: rows.length,
+        awaitingApproval: rows.filter((r) => r.status === 'pending').length,
+      },
     });
   } catch (err) {
     res.status(500).json({ message: err.message });
@@ -372,6 +401,8 @@ router.post('/:id/entries', auth, async (req, res) => {
       description: typeof description === 'string' ? description.trim() : '',
       entryDate,
       createdBy: req.user.username,
+      status: req.user.role === 'super_admin' ? 'approved' : 'pending',
+      approvedBy: req.user.role === 'super_admin' ? req.user.username : null,
     });
     await reopenIfOwing(party._id);
 
@@ -380,6 +411,76 @@ router.post('/:id/entries', auth, async (req, res) => {
     res.status(400).json({ message: err.message });
   }
 });
+
+// GET /api/parties/pending-entries?ledger=payable
+// Every record on this ledger still awaiting approval, oldest first, with the person's
+// name, for the queue at the top of the tab. Covers People and Others alike.
+router.get('/pending-entries', auth, async (req, res) => {
+  const ledger = readLedger(req, res);
+  if (!ledger) return;
+  try {
+    const entries = await LedgerEntry.find({ ledger, status: 'pending' })
+      .sort({ entryDate: 1, createdAt: 1 })
+      .populate('party', 'name others')
+      .lean();
+    res.json(entries.map((e) => ({
+      ...shape({ ...e, party: e.party?._id }),
+      partyName: e.party?.name || '(deleted)',
+      partyOthers: Boolean(e.party?.others),
+    })));
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// PATCH /api/parties/entries/approve-many { ledger, ids }
+// Takes explicit ids, so exactly the rows on screen are approved. Only pending ones move:
+// a record someone has since rejected or approved is left as it is.
+router.patch('/entries/approve-many', auth, async (req, res) => {
+  const ledger = readLedger(req, res);
+  if (!ledger) return;
+  if (!superAdminOnly(req, res, 'approve')) return;
+  try {
+    const ids = Array.isArray(req.body.ids) ? req.body.ids.filter((id) => mongoose.isValidObjectId(id)) : [];
+    if (!ids.length) return res.status(400).json({ message: 'No records given to approve' });
+    if (ids.length > 500) return res.status(400).json({ message: 'Too many records in one go' });
+    const result = await LedgerEntry.updateMany(
+      { _id: { $in: ids }, ledger, status: 'pending' },
+      { status: 'approved', approvedBy: req.user.username, rejectedBy: null }
+    );
+    res.json({ approved: result.modifiedCount, requested: ids.length });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// Approve also works on a rejected record, so a rejection can be undone. Reject keeps the
+// record, marked, out of every balance; deleting it is a separate step.
+const decide = (status) => async (req, res) => {
+  const ledger = readLedger(req, res);
+  if (!ledger) return;
+  if (!superAdminOnly(req, res, status === 'approved' ? 'approve' : 'reject')) return;
+  try {
+    if (!mongoose.isValidObjectId(req.params.id) || !mongoose.isValidObjectId(req.params.entryId)) {
+      return res.status(404).json({ message: 'Record not found' });
+    }
+    const entry = await LedgerEntry.findOneAndUpdate(
+      { _id: req.params.entryId, party: req.params.id, ledger },
+      status === 'approved'
+        ? { status, approvedBy: req.user.username, rejectedBy: null }
+        : { status, rejectedBy: req.user.username, approvedBy: null },
+      { new: true }
+    ).lean();
+    if (!entry) return res.status(404).json({ message: 'Record not found' });
+    // Rejecting or restoring a record changes the balance, which may reopen a completed person.
+    await reopenIfOwing(entry.party);
+    res.json(shape(entry));
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+};
+router.patch('/:id/entries/:entryId/approve', auth, decide('approved'));
+router.patch('/:id/entries/:entryId/reject', auth, decide('rejected'));
 
 router.delete('/:id/entries/:entryId', auth, async (req, res) => {
   const ledger = readLedger(req, res);
