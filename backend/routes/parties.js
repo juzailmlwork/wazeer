@@ -180,6 +180,9 @@ router.get('/', auth, async (req, res) => {
         pending: round2(allCharges - allPayments),
         partiesWithActivity: groupTotals.length,
         partyCount: groupIds.length,
+        // The whole ledger, People and Others together (completed Others too), for the
+        // combined total box.
+        combinedPending: round2(totals.reduce((s, t) => s + t.charges - t.payments, 0)),
       },
     });
   } catch (err) {
@@ -379,7 +382,8 @@ router.post('/:id/entries', auth, async (req, res) => {
     if (!['charge', 'payment'].includes(kind)) {
       return res.status(400).json({ message: "kind must be 'charge' or 'payment'" });
     }
-    const amount = Number(req.body.amount);
+    // Whole rupees: Payable/Receivable carries no cents.
+    const amount = Math.round(Number(req.body.amount));
     if (!Number.isFinite(amount) || amount <= 0) {
       return res.status(400).json({ message: 'Amount must be greater than zero' });
     }
@@ -397,7 +401,7 @@ router.post('/:id/entries', auth, async (req, res) => {
       // From the party, never from the request, so the copy cannot disagree with it.
       ledger: party.ledger,
       kind,
-      amount: round2(amount),
+      amount,
       description: typeof description === 'string' ? description.trim() : '',
       entryDate,
       createdBy: req.user.username,
@@ -409,6 +413,87 @@ router.post('/:id/entries', auth, async (req, res) => {
     res.status(201).json(shape(entry.toObject()));
   } catch (err) {
     res.status(400).json({ message: err.message });
+  }
+});
+
+// GET /api/parties/report?ledger=payable&from=YYYY-MM-DD&to=YYYY-MM-DD&group=all|main|others[&party=id]
+// Figures for the Reports dialog, over a period (from is optional: from the beginning).
+//
+//   people:    everyone in the group with an opening balance (before `from`), what was
+//              added and repaid in the period, and the closing balance. People with no
+//              balance and no activity are left out.
+//   statement: with `party`, that person's records in the period, oldest first, with a
+//              running balance that starts from their opening balance.
+//
+// Rejected records count toward nothing, as everywhere else; pending ones count and are
+// flagged. Dates compare as calendar days, the way entryDate is stored.
+router.get('/report', auth, async (req, res) => {
+  const ledger = readLedger(req, res);
+  if (!ledger) return;
+  try {
+    const day = /^\d{4}-\d{2}-\d{2}$/;
+    const from = day.test(String(req.query.from || '')) ? new Date(req.query.from) : null;
+    if (!day.test(String(req.query.to || ''))) return res.status(400).json({ message: 'Choose an end date' });
+    const toEx = new Date(req.query.to);
+    toEx.setUTCDate(toEx.getUTCDate() + 1);
+    if (from && from >= toEx) return res.status(400).json({ message: 'The start date must be on or before the end date' });
+
+    const group = ['main', 'others'].includes(req.query.group) ? req.query.group : 'all';
+    const inGroup = group === 'others' ? { others: true } : group === 'main' ? { others: { $ne: true } } : {};
+    const parties = await Party.find({ ledger, ...inGroup }).sort({ nameLower: 1 }).lean();
+
+    const before = from ? { $lt: ['$entryDate', from] } : false;
+    const inPeriod = from
+      ? { $and: [{ $gte: ['$entryDate', from] }, { $lt: ['$entryDate', toEx] }] }
+      : { $lt: ['$entryDate', toEx] };
+    const signed = { $cond: [{ $eq: ['$kind', 'charge'] }, '$amount', { $multiply: ['$amount', -1] }] };
+    const totals = await LedgerEntry.aggregate([
+      { $match: { ledger, ...COUNTED, entryDate: { $lt: toEx } } },
+      {
+        $group: {
+          _id: '$party',
+          opening: { $sum: { $cond: [before, signed, 0] } },
+          charges: { $sum: { $cond: [{ $and: [inPeriod, { $eq: ['$kind', 'charge'] }] }, '$amount', 0] } },
+          payments: { $sum: { $cond: [{ $and: [inPeriod, { $eq: ['$kind', 'payment'] }] }, '$amount', 0] } },
+          awaiting: { $sum: { $cond: [{ $and: [inPeriod, { $eq: ['$status', 'pending'] }] }, 1, 0] } },
+        },
+      },
+    ]);
+    const byParty = new Map(totals.map((t) => [String(t._id), t]));
+    const people = parties.map((p) => {
+      const t = byParty.get(String(p._id)) || {};
+      const opening = round2(t.opening || 0);
+      const charges = round2(t.charges || 0);
+      const payments = round2(t.payments || 0);
+      return {
+        _id: p._id, name: p.name, phone: p.phone || '', others: Boolean(p.others), completed: Boolean(p.completed),
+        opening, charges, payments, closing: round2(opening + charges - payments), awaitingApproval: t.awaiting || 0,
+      };
+    }).filter((p) => p.opening || p.charges || p.payments || String(p._id) === String(req.query.party));
+
+    let statement = null;
+    if (req.query.party) {
+      const party = await findParty(req.query.party, ledger);
+      if (!party) return res.status(404).json({ message: 'Person not found' });
+      const row = people.find((p) => String(p._id) === String(party._id));
+      let balance = row ? row.opening : 0;
+      const entries = await LedgerEntry.find({
+        party: party._id, ...COUNTED, entryDate: from ? { $gte: from, $lt: toEx } : { $lt: toEx },
+      }).sort({ entryDate: 1, createdAt: 1 }).lean();
+      statement = {
+        party: { _id: party._id, name: party.name, phone: party.phone || '', others: Boolean(party.others) },
+        opening: balance,
+        entries: entries.map((e) => {
+          balance = round2(balance + (e.kind === 'charge' ? e.amount : -e.amount));
+          return { ...shape(e), balance };
+        }),
+        closing: balance,
+      };
+    }
+
+    res.json({ ledger, group, from: req.query.from || null, to: req.query.to, people, statement });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
   }
 });
 

@@ -45,6 +45,22 @@ them on its own, so nobody owing money hides under Completed. Untagging Others c
 `GET /api/parties?group=others&status=completed` lists them; the summary carries
 `completedCount`.
 
+## Reports
+
+**📄 Reports** on either tab downloads a PDF for People, Others or both, over this month,
+last month, this year, all time or chosen dates:
+
+- **All people (balances)**: one line per person with an opening balance (before the
+  period), what was added and repaid in it, and the closing balance. No individual records.
+- **One person (history)**: their records in the period, oldest first, with a running
+  balance starting from the opening balance.
+
+Rejected records are left out; pending ones count and are marked.
+`GET /api/parties/report?ledger=&from=&to=&group=all|main|others[&party=]` supplies both.
+
+The **Total (People + Others)** box shows the whole ledger's pending amount, whichever list
+is on screen. Amounts are whole rupees: the form takes no cents and the server rounds.
+
 ## The debit and credit convention
 
 `LedgerEntry` stores what happened (`kind`) and which book it belongs to (`ledger`). The

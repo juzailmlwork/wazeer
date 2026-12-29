@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo } from 'react';
 import api from '../../api/index.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import useIsNarrow from '../../hooks/useIsNarrow.js';
+import PartyReportDialog from '../PartyReportDialog.jsx';
 import { exportSupplierPDF } from '../../utils/pdf.js';
 
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -21,6 +22,7 @@ export default function SuppliersTab() {
   const narrow = useIsNarrow(900);
   const [formOpen, setFormOpen] = useState(false);
   const [search, setSearch] = useState('');
+  const [reportOpen, setReportOpen] = useState(false);
 
   useEffect(() => { fetchSuppliers(); }, []);
 
@@ -146,9 +148,10 @@ export default function SuppliersTab() {
 
         {/* Table */}
         <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
-          <div style={{ padding: '16px 20px', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div style={{ padding: '16px 20px', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
             <h2 style={{ fontSize: 16, fontWeight: 600 }}>Suppliers</h2>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <button className="btn-ghost btn-sm" onClick={() => setReportOpen(true)} style={{ whiteSpace: 'nowrap' }}>📄 Reports</button>
               <input
                 type="search"
                 placeholder="Search name or phone"
@@ -223,6 +226,10 @@ export default function SuppliersTab() {
           supplier={detailSupplier}
           onClose={() => setDetailSupplier(null)}
         />
+      )}
+
+      {reportOpen && (
+        <PartyReportDialog kind="supplier" parties={suppliers} onClose={() => setReportOpen(false)} />
       )}
     </>
   );

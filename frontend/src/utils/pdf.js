@@ -952,3 +952,139 @@ export function exportPLPDF({
   const yardSuffix = yardLabel === 'All Yards' ? '' : `-${yardLabel.toLowerCase()}`;
   doc.save(`pl-report-${from}-to-${to}${yardSuffix}.pdf`);
 }
+
+/* ============================================================
+   Payable / Receivable reports
+   ============================================================ */
+
+// Whole rupees: Payable/Receivable carries no cents.
+const ledgerMoney = (n) => Math.round(Number(n) || 0).toLocaleString('en-US');
+const ledgerFile = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+
+/**
+ * Everyone in the chosen group over a period: opening balance, what was added and repaid
+ * in the period, and the closing balance. One line per person, no individual records.
+ */
+export function exportLedgerBalancesPDF({ heading, groupLabel, periodLabel, rows, addedLabel, repaidLabel }) {
+  const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+  addHeader(doc, `${heading} — ${groupLabel}`, periodLabel);
+
+  const sum = (k) => rows.reduce((s, r) => s + r[k], 0);
+  let y = addStatRow(doc, [
+    { label: 'People', value: rows.length },
+    { label: addedLabel, value: ledgerMoney(sum('charges')) },
+    { label: repaidLabel, value: ledgerMoney(sum('payments')) },
+    { label: 'Closing balance', value: ledgerMoney(sum('closing')) },
+  ], 40);
+
+  autoTable(doc, {
+    startY: y,
+    head: [['Name', 'Phone', 'Opening', addedLabel, repaidLabel, 'Closing']],
+    body: rows.map((r) => [
+      `${r.name}${r.others && groupLabel === 'Everyone' ? ' (Others)' : ''}${r.awaitingApproval ? ' *' : ''}`,
+      r.phone || '—',
+      ledgerMoney(r.opening),
+      ledgerMoney(r.charges),
+      ledgerMoney(r.payments),
+      ledgerMoney(r.closing),
+    ]),
+    foot: [['Total', '', ledgerMoney(sum('opening')), ledgerMoney(sum('charges')), ledgerMoney(sum('payments')), ledgerMoney(sum('closing'))]],
+    headStyles: { fillColor: BRAND_COLOR, fontSize: 9, fontStyle: 'bold' },
+    bodyStyles: { fontSize: 8.5 },
+    footStyles: { fillColor: [240, 253, 244], textColor: BRAND_COLOR, fontStyle: 'bold', fontSize: 9 },
+    alternateRowStyles: { fillColor: [248, 250, 252] },
+    columnStyles: { 2: { halign: 'right' }, 3: { halign: 'right' }, 4: { halign: 'right' }, 5: { halign: 'right', fontStyle: 'bold' } },
+    margin: { left: 14, right: 14 },
+  });
+
+  if (rows.some((r) => r.awaitingApproval)) {
+    doc.setFontSize(8);
+    doc.setTextColor(...MUTED);
+    doc.text('* includes records still awaiting approval. Rejected records are left out.', 14, doc.lastAutoTable.finalY + 6);
+  }
+  doc.save(`${ledgerFile(heading)}-${ledgerFile(groupLabel)}-${new Date().toISOString().slice(0, 10)}.pdf`);
+}
+
+/**
+ * One person's records over a period, oldest first, with a running balance that starts
+ * from their balance before the period.
+ */
+export function exportLedgerStatementPDF({ heading, periodLabel, statement, debitLabel, creditLabel }) {
+  const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+  const { party, opening, entries, closing } = statement;
+  addHeader(doc, `${heading} — ${party.name}${party.others ? ' (Others)' : ''}`, `${periodLabel}${party.phone ? `  ·  ${party.phone}` : ''}`);
+
+  const debit = entries.filter((e) => e.side === 'debit').reduce((s, e) => s + e.amount, 0);
+  const credit = entries.filter((e) => e.side === 'credit').reduce((s, e) => s + e.amount, 0);
+  let y = addStatRow(doc, [
+    { label: 'Opening balance', value: ledgerMoney(opening) },
+    { label: debitLabel, value: ledgerMoney(debit) },
+    { label: creditLabel, value: ledgerMoney(credit) },
+    { label: 'Closing balance', value: ledgerMoney(closing) },
+  ], 40);
+
+  autoTable(doc, {
+    startY: y,
+    head: [['Date', 'Details', 'Status', debitLabel, creditLabel, 'Balance']],
+    body: [
+      ['', 'Opening balance', '', '', '', ledgerMoney(opening)],
+      ...entries.map((e) => [
+        new Date(e.entryDate).toLocaleDateString(),
+        e.description || '—',
+        e.status === 'pending' ? 'Pending' : 'Approved',
+        e.side === 'debit' ? ledgerMoney(e.amount) : '',
+        e.side === 'credit' ? ledgerMoney(e.amount) : '',
+        ledgerMoney(e.balance),
+      ]),
+    ],
+    foot: [['', 'Closing balance', '', ledgerMoney(debit), ledgerMoney(credit), ledgerMoney(closing)]],
+    headStyles: { fillColor: BRAND_COLOR, fontSize: 9, fontStyle: 'bold' },
+    bodyStyles: { fontSize: 8.5 },
+    footStyles: { fillColor: [240, 253, 244], textColor: BRAND_COLOR, fontStyle: 'bold', fontSize: 9 },
+    alternateRowStyles: { fillColor: [248, 250, 252] },
+    columnStyles: { 3: { halign: 'right' }, 4: { halign: 'right' }, 5: { halign: 'right', fontStyle: 'bold' } },
+    margin: { left: 14, right: 14 },
+    // Pending records print in amber, as on the other reports.
+    didParseCell: (data) => {
+      if (data.section === 'body' && data.row.raw?.[2] === 'Pending') data.cell.styles.textColor = [161, 98, 7];
+    },
+  });
+
+  doc.save(`${ledgerFile(heading)}-${ledgerFile(party.name)}-${new Date().toISOString().slice(0, 10)}.pdf`);
+}
+
+/* ============================================================
+   Supplier / customer reports
+   ============================================================ */
+
+/**
+ * A report made of a row of summary figures and any number of titled tables. The
+ * supplier and customer Reports dialog builds the tables; this only lays them out.
+ *
+ * sections: [{ title, head: [..], body: [[..]], foot?: [..], right?: [colIndex, ..] }]
+ */
+export function exportSectionsPDF({ title, subtitle, stats, sections, filename }) {
+  const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+  addHeader(doc, title, subtitle);
+  let y = stats?.length ? addStatRow(doc, stats, 40) : 42;
+
+  sections.forEach((s) => {
+    if (y > 260) { doc.addPage(); y = 20; }
+    if (s.title) y = addSectionTitle(doc, s.title, y);
+    autoTable(doc, {
+      startY: y,
+      head: [s.head],
+      body: s.body,
+      foot: s.foot ? [s.foot] : undefined,
+      headStyles: { fillColor: BRAND_COLOR, fontSize: 9, fontStyle: 'bold' },
+      bodyStyles: { fontSize: 8.5 },
+      footStyles: { fillColor: [240, 253, 244], textColor: BRAND_COLOR, fontStyle: 'bold', fontSize: 9 },
+      alternateRowStyles: { fillColor: [248, 250, 252] },
+      columnStyles: Object.fromEntries((s.right || []).map((i) => [i, { halign: 'right' }])),
+      margin: { left: 14, right: 14 },
+    });
+    y = doc.lastAutoTable.finalY + 10;
+  });
+
+  doc.save(filename);
+}
