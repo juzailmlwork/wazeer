@@ -8,6 +8,7 @@ import { exportStockMovementPDF } from '../../utils/pdf.js';
 // the row. The choice is a per-browser preference, so it lives in localStorage.
 const STOCK_COLUMNS = [
   { id: 'beginningStock', label: 'Beginning Stock (kg)' },
+  { id: 'beginningValue', label: 'Beginning Stock (Rs)' },
   // Each side reads weight, money, then the rate those two give, next to each other.
   { id: 'monthPurchases', label: 'Purchases (kg)' },
   { id: 'purchaseValue', label: 'Purchased (Rs)' },
@@ -49,6 +50,7 @@ function loadHiddenColumns() {
 // the Equations section above the table. Keep in step with stockData below.
 const EQUATIONS = [
   { col: 'Beginning Stock (kg)', meaning: 'Stock at the start of the month.', formula: "Last month's Real Closing Stock if it was set; otherwise all purchases (kg) − all sales (kg) before this month, never below 0" },
+  { col: 'Beginning Stock (Rs)', meaning: "Opening stock valued at the price per kg saved with last month's closing stock (e.g. the 31.08.2026 stock sheet). Blank where no price was saved.", formula: "Last month's Real Closing Stock (kg) × its price per kg" },
   { col: 'Purchases (kg)', meaning: 'Weight bought this month.' },
   { col: 'Purchased (Rs)', meaning: 'Money paid for those purchases.' },
   { col: 'Avg Purchase (Rs/kg)', meaning: 'Average rate paid per kg.', formula: 'Purchased (Rs) ÷ Purchases (kg)' },
@@ -107,6 +109,8 @@ export default function StockTab() {
   // { [materialName]: value } for the selected month and previous month
   const [closingStocks, setClosingStocks] = useState({});
   const [prevClosingStocks, setPrevClosingStocks] = useState({});
+  // { [materialName]: Rs per kg } saved with last month's closing stock, where given.
+  const [prevClosingRates, setPrevClosingRates] = useState({});
   const [lastUpdated, setLastUpdated] = useState(null);
 
   // Inline edit state
@@ -141,8 +145,13 @@ export default function StockTab() {
       setClosingStocks(curr);
       setLastUpdated(latest);
       const prev = {};
-      prevRes.data.forEach((r) => { prev[r.materialName] = r.value; });
+      const rates = {};
+      prevRes.data.forEach((r) => {
+        prev[r.materialName] = r.value;
+        if (r.rate !== null && r.rate !== undefined) rates[r.materialName] = r.rate;
+      });
       setPrevClosingStocks(prev);
+      setPrevClosingRates(rates);
     });
   }, [month, year]);
 
@@ -212,6 +221,9 @@ export default function StockTab() {
       const beginningStock = prevClosingStocks[name] !== undefined
         ? prevClosingStocks[name]
         : Math.max(0, (prevPurchases[name] || 0) - (prevSales[name] || 0));
+      // Only when last month's closing was counted and priced; an estimate has no price.
+      const beginningValue = prevClosingStocks[name] !== undefined && prevClosingRates[name] !== undefined
+        ? round2(round2(prevClosingStocks[name]) * prevClosingRates[name]) : null;
 
       const monthPurchases = thisPurchases[name] || 0;
       const monthSales = thisSales[name] || 0;
@@ -244,9 +256,10 @@ export default function StockTab() {
         name, beginningStock, monthPurchases, monthSales, remaining, realClosing, untouched,
         purchaseValue, saleValue, avgPurchasePrice, avgSalePrice,
         monthDiffWeight, monthDiffValue, avgDiff, remainingValue, realClosingValue, differenceValue,
+        beginningValue,
       };
     });
-  }, [transactions, sales, materials, month, year, closingStocks, prevClosingStocks]);
+  }, [transactions, sales, materials, month, year, closingStocks, prevClosingStocks, prevClosingRates]);
 
   const yearOptions = [];
   for (let y = now.getFullYear(); y >= now.getFullYear() - 3; y--) yearOptions.push(y);
@@ -387,6 +400,7 @@ export default function StockTab() {
       case 'monthDiffValue': return signedCell('monthDiffValue', row.monthPurchases || row.monthSales ? row.monthDiffValue : null);
       case 'avgDiff': return signedCell('avgDiff', row.avgDiff);
       case 'differenceValue': return signedCell('differenceValue', row.differenceValue);
+      case 'beginningValue':
       case 'remainingValue':
       case 'realClosingValue': return (
         <td key={id} style={{ textAlign: 'right', color: row[id] === null ? 'var(--text-muted)' : undefined }}>
@@ -734,48 +748,32 @@ export default function StockTab() {
                 <tr style={{ background: '#f8fafc' }}>
                   <td style={{ fontWeight: 600, padding: '10px 16px' }}>Total</td>
                   {/* Driven off the same column list as the header, so a hidden column
-                      cannot leave the totals row one cell out of step. The three averages
-                      stay blank: a blended rate across different items means nothing. */}
+                      cannot leave the totals row one cell out of step. Only the month
+                      difference and closing difference columns are totalled; every other
+                      cell is left empty. */}
                   {STOCK_COLUMNS.filter((c) => showCol(c.id)).map((c) => {
-                    const cell = (value, color) => (
-                      <td key={c.id} style={{ textAlign: 'right', fontWeight: 700, padding: '10px 16px', color }}>{value}</td>
+                    const signed = (v) => (
+                      <td key={c.id} style={{ textAlign: 'right', fontWeight: 700, padding: '10px 16px', color: v > 0 ? '#15803d' : v < 0 ? '#dc2626' : 'var(--text-muted)' }}>
+                        {`${v > 0 ? '+' : ''}${fmt(v)}`}
+                      </td>
                     );
-                    const sum = (pick) => fmt(round2(stockData.reduce((s, r) => s + pick(r), 0)));
+                    const blank = <td key={c.id} style={{ padding: '10px 16px', color: 'var(--text-muted)' }}>{c.id === 'difference' || c.id === 'differenceValue' ? '—' : ''}</td>;
+                    // The closing difference exists only for items with a real count.
+                    const withCount = stockData.filter((r) => r.realClosing !== undefined);
                     switch (c.id) {
-                      case 'beginningStock': return cell(sum((r) => r.beginningStock), 'var(--text-muted)');
-                      case 'monthPurchases': return cell(sum((r) => r.monthPurchases), '#15803d');
-                      case 'monthSales': return cell(sum((r) => r.monthSales), '#dc2626');
-                      case 'purchaseValue': return cell(sum((r) => r.purchaseValue), '#15803d');
-                      case 'saleValue': return cell(sum((r) => r.saleValue), '#dc2626');
                       case 'monthDiffWeight':
-                      case 'monthDiffValue': {
-                        const v = round2(stockData.reduce((t, r) => t + r[c.id], 0));
-                        return cell(`${v > 0 ? '+' : ''}${fmt(v)}`, v > 0 ? '#15803d' : v < 0 ? '#dc2626' : 'var(--text-muted)');
-                      }
-                      case 'remaining': return cell(sum((r) => r.remaining), 'var(--primary-dark)');
-                      case 'differenceValue': {
-                        if (!stockData.some((r) => r.differenceValue !== null)) return cell('—', 'var(--text-muted)');
-                        const v = round2(stockData.reduce((t, r) => t + (r.differenceValue ?? 0), 0));
-                        return cell(`${v > 0 ? '+' : ''}${fmt(v)}`, v > 0 ? '#15803d' : v < 0 ? '#dc2626' : 'var(--text-muted)');
-                      }
-                      // Adds only the rows that have a value; blank when none do.
-                      case 'remainingValue':
-                      case 'realClosingValue':
-                        return cell(
-                          stockData.some((r) => r[c.id] !== null) ? sum((r) => r[c.id] ?? 0) : '—',
-                          undefined
-                        );
-                      case 'realClosing':
-                        return cell(
-                          stockData.some((r) => r.realClosing !== undefined)
-                            ? sum((r) => r.realClosing ?? 0)
-                            : '—',
-                          '#0891b2'
-                        );
+                      case 'monthDiffValue':
+                        return signed(round2(stockData.reduce((t, r) => t + r[c.id], 0)));
+                      case 'difference':
+                        return withCount.length
+                          ? signed(round2(withCount.reduce((t, r) => t + round2(r.realClosing - r.remaining), 0)))
+                          : blank;
+                      case 'differenceValue':
+                        return stockData.some((r) => r.differenceValue !== null)
+                          ? signed(round2(stockData.reduce((t, r) => t + (r.differenceValue ?? 0), 0)))
+                          : blank;
                       default:
-                        return (
-                          <td key={c.id} style={{ textAlign: 'right', padding: '10px 16px', color: 'var(--text-muted)' }}>—</td>
-                        );
+                        return blank;
                     }
                   })}
                 </tr>

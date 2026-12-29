@@ -5,6 +5,9 @@ const closingStockSchema = new mongoose.Schema({
   month: { type: Number, required: true },
   year: { type: Number, required: true },
   value: { type: Number, required: true, default: 0 },
+  // Price per kg the stock was valued at, where one was given (e.g. the August 2026
+  // opening sheet). Optional; editing the kg leaves it alone.
+  rate: { type: Number, default: null },
   setBy: { type: String },
 }, { timestamps: true });
 
