@@ -30,6 +30,14 @@ const ledgerEntrySchema = new mongoose.Schema(
     // in. A repayment made on Friday is frequently entered on Monday.
     entryDate: { type: Date, required: true, default: Date.now },
     createdBy: { type: String },
+
+    // Approval, as on purchases, sales, expenses, income and salary. A super admin's own
+    // records are approved on entry; anyone else's wait as pending. A rejected record is
+    // kept (and can be approved later) but counts toward no balance or total. Pending
+    // records still count, as everywhere else in the app.
+    status: { type: String, enum: ['pending', 'approved', 'rejected'], default: 'pending' },
+    approvedBy: { type: String, default: null },
+    rejectedBy: { type: String, default: null },
   },
   { timestamps: true }
 );
@@ -38,6 +46,9 @@ const ledgerEntrySchema = new mongoose.Schema(
 // is in the key, so MongoDB answers it from the index alone and never touches a document —
 // which matters because this one query covers the entire ledger's history.
 ledgerEntrySchema.index({ ledger: 1, party: 1, kind: 1, amount: 1 });
+
+// The approval queue at the top of each tab.
+ledgerEntrySchema.index({ ledger: 1, status: 1, entryDate: 1 });
 
 // One person's statement, returned in the order it is displayed so the sort is free.
 ledgerEntrySchema.index({ party: 1, entryDate: 1, createdAt: 1 });

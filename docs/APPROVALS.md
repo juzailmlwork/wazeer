@@ -1,6 +1,6 @@
-# Approving purchases, sales, expenses, income and salary
+# Approving purchases, sales, expenses, income, salary and Payable/Receivable records
 
-Every purchase, sale, expense, income record and salary entry carries a `status`. A normal admin's entry starts as `pending`; a
+Every purchase, sale, expense, income record, salary entry and Payable/Receivable record carries a `status`. A normal admin's entry starts as `pending`; a
 super admin's own entry is approved as it is saved, because the person who would approve it
 is the one entering it.
 
@@ -35,11 +35,14 @@ A rejected purchase never happened, so it must not reach the numbers:
 - **The tab's own totals**, including under "All Statuses" — unless the list is filtered to
   Rejected, which is an explicit request to see exactly those
 - **The tag-wise report** (expenses and income) and **every salary PDF**
+- **Payable / Receivable** — each person's balance and running balance, the tab totals, and
+  the zero-balance check before an Others person can be marked Completed
 
 Purchases, sales, expenses and income written before approval existed have no `status` field
 at all, and everything treats that as `pending`, which is what it was. Salary entries were
 backfilled to `approved` when approval was added to them (`scripts/backfill-salary-days.js`),
-since they had been counted in P/L all along.
+since they had been counted in P/L all along. Payable/Receivable records were backfilled the
+same way (`scripts/backfill-ledger-status.js`, 125 records on 29 Dec 2026).
 
 ## Pending still counts
 
@@ -93,6 +96,12 @@ The same four routes exist under `/api/transactions`, `/api/sales`, `/api/expens
 | PATCH | `…/approve-many` with `{ ids }`; only pending rows move | super admin |
 | PATCH | `…/:id/reject` | super admin |
 | DELETE | `…/:id` | super admin |
+
+Payable/Receivable records live under a person, so their routes differ (`ledger` in the body):
+`PATCH /api/parties/:id/entries/:entryId/approve`, `…/reject`,
+`PATCH /api/parties/entries/approve-many` with `{ ledger, ids }`, and
+`GET /api/parties/pending-entries?ledger=` for the queue at the top of each tab, which covers
+People and Others alike.
 
 `GET /api/salary-records?status=pending` feeds the approval queue at the top of the Salary tab,
 which spans every employee and month because the tab's own table shows only one of each.

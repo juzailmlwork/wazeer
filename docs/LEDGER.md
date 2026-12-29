@@ -120,7 +120,11 @@ and a balance showing `1999.9999999999998` costs more trust than it saves effort
 
 ## Rules
 
-- Any signed-in user can add people and records.
+- Any signed-in user can add people and records. A normal admin's record waits as pending
+  until a super admin approves or rejects it, as on the other tabs (see
+  [APPROVALS.md](APPROVALS.md)). Rejected records stay on the statement, struck through, and
+  count toward no balance. An Others person can't be marked Completed while any of their
+  records is still pending.
 - Only a super admin can delete either.
 - A person with records cannot be deleted at all, on either ledger. Removing them silently
   would take a loan history with it, and a balance that disappears is the one mistake in a
@@ -141,6 +145,9 @@ All routes need a token. `ledger` is required and must be `payable` or `receivab
 | GET | `/api/parties/:id/entries?ledger=` | statement, oldest first, with a running balance |
 | POST | `/api/parties/:id/entries` | add a charge or a payment |
 | DELETE | `/api/parties/:id/entries/:entryId` | super admin |
+| GET | `/api/parties/pending-entries?ledger=` | records awaiting approval, with the person's name |
+| PATCH | `/api/parties/:id/entries/:entryId/approve` / `reject` | super admin |
+| PATCH | `/api/parties/entries/approve-many` `{ ledger, ids }` | super admin; only pending ones move |
 
 `search` matches name or phone, case-insensitively, and regex metacharacters in it are taken
 literally. The `summary` returned alongside is for the whole ledger and ignores the search,
