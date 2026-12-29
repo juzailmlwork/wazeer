@@ -1,6 +1,10 @@
 import { useState, useRef, useEffect } from 'react';
 
-export default function SearchableSelect({ value, onChange, options, placeholder = 'All', style = {} }) {
+// A dropdown you can type into to filter, for lists too long to scroll on a phone.
+//
+// options: [{ value, label, pinned? }]. A pinned option (e.g. "+ Add new tag") is never
+// filtered out. clearable: show the × that empties the choice (default true).
+export default function SearchableSelect({ value, onChange, options, placeholder = 'All', style = {}, clearable = true }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const containerRef = useRef(null);
@@ -9,7 +13,7 @@ export default function SearchableSelect({ value, onChange, options, placeholder
   const selected = options.find((o) => o.value === value);
 
   const filtered = query
-    ? options.filter((o) => o.label.toLowerCase().includes(query.toLowerCase()))
+    ? options.filter((o) => o.pinned || o.label.toLowerCase().includes(query.toLowerCase()))
     : options;
 
   useEffect(() => {
@@ -62,7 +66,8 @@ export default function SearchableSelect({ value, onChange, options, placeholder
             onClick={(e) => e.stopPropagation()}
             placeholder="Type to search..."
             style={{
-              border: 'none', outline: 'none', padding: 0, fontSize: 13,
+              // 16px stops iPhones zooming the page in when the box is tapped.
+              border: 'none', outline: 'none', padding: 0, fontSize: 16,
               background: 'transparent', width: '100%', color: 'var(--text)',
             }}
           />
@@ -72,7 +77,7 @@ export default function SearchableSelect({ value, onChange, options, placeholder
           </span>
         )}
         <span style={{ marginLeft: 6, flexShrink: 0 }}>
-          {value && !open ? (
+          {clearable && value && !open ? (
             <span
               onClick={handleClear}
               style={{ color: 'var(--text-muted)', fontSize: 15, lineHeight: 1, cursor: 'pointer' }}
@@ -90,7 +95,7 @@ export default function SearchableSelect({ value, onChange, options, placeholder
         <div style={{
           position: 'absolute', top: 'calc(100% + 4px)', left: 0, right: 0,
           background: 'white', border: '1px solid var(--border)', borderRadius: 6,
-          boxShadow: 'var(--shadow-md)', zIndex: 200, maxHeight: 220, overflowY: 'auto',
+          boxShadow: 'var(--shadow-md)', zIndex: 200, maxHeight: 260, overflowY: 'auto',
         }}>
           {filtered.length === 0 ? (
             <div style={{ padding: '10px 12px', color: 'var(--text-muted)', fontSize: 13 }}>No results</div>

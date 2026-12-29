@@ -28,7 +28,9 @@ module.exports = {
       cwd: '/root/jusail/wazeer/frontend',
       script: `${NODE_BIN}/npm`,
       interpreter: `${NODE_BIN}/node`,
-      args: 'run dev -- --host 0.0.0.0',
+      // A production build, rebuilt on every start. The dev server reloaded everyone's
+      // page whenever a phone woke up or the code changed, losing unsaved work.
+      args: 'run serve',
       env: {
         VITE_API_PROXY: 'http://localhost:7201',
         PATH,

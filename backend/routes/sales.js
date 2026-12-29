@@ -3,6 +3,7 @@ const mongoose = require('mongoose');
 const router = express.Router();
 const Sale = require('../models/Sale');
 const auth = require('../middleware/auth');
+const { normalizeItems } = require('../services/precision');
 
 router.get('/', auth, async (req, res) => {
   try {
@@ -20,6 +21,8 @@ router.get('/', auth, async (req, res) => {
 router.post('/', auth, async (req, res) => {
   try {
     const { transactionDate, ...rest } = req.body;
+    // Weights to 1 decimal, prices to whole rupees; the grand total is their sum.
+    if (Array.isArray(rest.items)) Object.assign(rest, normalizeItems(rest.items));
     const doc = { ...rest, createdBy: req.user.username, status: req.user.role === 'super_admin' ? 'approved' : 'pending', approvedBy: req.user.role === 'super_admin' ? req.user.username : null };
     // The chosen date is the business date; the moment of entry is recorded separately
     // so a row keyed in weeks late cannot pass for one entered on the day.

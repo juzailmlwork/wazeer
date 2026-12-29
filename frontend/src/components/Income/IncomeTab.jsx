@@ -1,5 +1,8 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import api from '../../api/index.js';
+import useDraft from '../../hooks/useDraft.js';
+import SearchableSelect from '../SearchableSelect.jsx';
+import { wholeInput, roundRs } from '../../utils/numbers.js';
 import useIsNarrow from '../../hooks/useIsNarrow.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import ApproveAllDialog from '../ApproveAllDialog.jsx';
@@ -36,14 +39,17 @@ const PERIODS = [
 ];
 
 export default function IncomeTab() {
-  const { isSuperAdmin } = useAuth();
+  const { isSuperAdmin, user } = useAuth();
   const [incomes, setIncomes] = useState([]);
   const [tags, setTags] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [form, setForm] = useState({ description: '', amount: '' });
-  const [incomeDate, setIncomeDate] = useState(todayStr());
-  const [yard, setYard] = useState('hospital');
-  const [selectedTags, setSelectedTags] = useState([]);
+  // What is being typed survives a page reload (hooks/useDraft.js). The date still resets
+  // when leaving the tab, as before.
+  const draftKey = `income:${user?.username || ''}`;
+  const [form, setForm] = useDraft(`${draftKey}:form`, { description: '', amount: '' });
+  const [incomeDate, setIncomeDate] = useDraft(`${draftKey}:date`, todayStr, { forgetOnLeave: true });
+  const [yard, setYard] = useDraft(`${draftKey}:yard`, 'hospital');
+  const [selectedTags, setSelectedTags] = useDraft(`${draftKey}:tags`, []);
   const [newTagName, setNewTagName] = useState('');
   const [newTagColor, setNewTagColor] = useState(TAG_COLORS[0]);
   const [error, setError] = useState('');
@@ -118,7 +124,7 @@ export default function IncomeTab() {
     try {
       const { data } = await api.post('/incomes', {
         description: form.description,
-        amount: Number(form.amount),
+        amount: roundRs(form.amount),
         tags: selectedTags,
         yard,
         incomeDate,
@@ -306,11 +312,11 @@ export default function IncomeTab() {
             <label>Amount</label>
             <input
               type="number"
-              placeholder="0.00"
+              placeholder="0"
               min="0"
-              step="0.01"
+              step="1"
               value={form.amount}
-              onChange={(e) => setForm({ ...form, amount: e.target.value })}
+              onChange={(e) => setForm({ ...form, amount: wholeInput(e.target.value) })}
               required
             />
           </div>
@@ -381,20 +387,20 @@ export default function IncomeTab() {
               </div>
             )}
 
-            <select
+            {/* Type to filter, instead of scrolling the whole list on a phone. */}
+            <SearchableSelect
               value=""
-              onChange={(e) => {
-                const val = e.target.value;
+              clearable={false}
+              placeholder={selectedTags.length ? 'Change tag...' : 'Select a tag...'}
+              options={[
+                ...tags.filter((t) => !selectedTags.includes(t._id)).map((t) => ({ value: t._id, label: t.name })),
+                { value: '__new__', label: '+ Add new tag', pinned: true },
+              ]}
+              onChange={(val) => {
                 if (val === '__new__') setShowTagForm(true);
                 else if (val) toggleTag(val);
               }}
-            >
-              <option value="">{selectedTags.length ? 'Change tag...' : 'Select a tag...'}</option>
-              {tags.filter((t) => !selectedTags.includes(t._id)).map((t) => (
-                <option key={t._id} value={t._id}>{t.name}</option>
-              ))}
-              <option value="__new__">+ Add new tag</option>
-            </select>
+            />
 
             {showTagForm && (
               <div style={{ background: 'var(--bg)', borderRadius: 8, padding: 12, marginTop: 8 }}>

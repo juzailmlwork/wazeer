@@ -1,6 +1,7 @@
 import { useState, useRef, useMemo, useCallback, useLayoutEffect, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext.jsx';
 import useIsNarrow from '../hooks/useIsNarrow.js';
+import useDraft from '../hooks/useDraft.js';
 import BuyTab from './Buy/BuyTab.jsx';
 import ItemsTab from './Items/ItemsTab.jsx';
 import SuppliersTab from './Suppliers/SuppliersTab.jsx';
@@ -57,7 +58,8 @@ const sameIds = (a, b) => a.length === b.length && a.every((x, i) => x === b[i])
 
 export default function Layout() {
   const { user, logout, isSuperAdmin } = useAuth();
-  const [activeTab, setActiveTab] = useState('buy');
+  // Remembered across a page reload, so a phone waking up returns to the same tab.
+  const [activeTab, setActiveTab] = useDraft(`tab:${user?.username || ''}`, 'buy');
 
   // A phone keeps the scrollable strip; only the desktop header needs a More menu.
   const narrow = useIsNarrow(900);

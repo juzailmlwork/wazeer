@@ -1,4 +1,6 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
+import useDraft from '../../hooks/useDraft.js';
+import { wholeInput, roundRs } from '../../utils/numbers.js';
 import api from '../../api/index.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import ApproveAllDialog from '../ApproveAllDialog.jsx';
@@ -37,7 +39,9 @@ export default function SalaryTab() {
   const now = new Date();
 
   const [employees, setEmployees] = useState([]);
-  const [selectedEmployee, setSelectedEmployee] = useState(null);
+  // The chosen employee and the entry being typed survive a page reload (hooks/useDraft.js).
+  const draftKey = `salary:${user?.username || ''}`;
+  const [selectedEmployee, setSelectedEmployee] = useDraft(`${draftKey}:employee`, null);
   const [records, setRecords] = useState([]);
   const [loadingEmp, setLoadingEmp] = useState(true);
   const [loadingRec, setLoadingRec] = useState(false);
@@ -52,7 +56,7 @@ export default function SalaryTab() {
   const [year, setYear] = useState(now.getFullYear());
 
   const emptyForm = () => ({ date: todayStr(), days: '1', amount: '', yard: 'hospital' });
-  const [form, setForm] = useState(emptyForm);
+  const [form, setForm] = useDraft(`${draftKey}:form`, emptyForm);
   const [recSaving, setRecSaving] = useState(false);
   const [recError, setRecError] = useState('');
 
@@ -156,7 +160,7 @@ export default function SalaryTab() {
         employeeName: selectedEmployee.name,
         date: form.date,
         days: form.days,
-        amount: form.amount,
+        amount: roundRs(form.amount),
         yard: form.yard,
       });
       const recDate = new Date(data.date);
@@ -557,11 +561,11 @@ export default function SalaryTab() {
                   <label>Amount</label>
                   <input
                     type="number"
-                    placeholder="0.00"
+                    placeholder="0"
                     min="0"
-                    step="0.01"
+                    step="1"
                     value={form.amount}
-                    onChange={(e) => setForm({ ...form, amount: e.target.value })}
+                    onChange={(e) => setForm({ ...form, amount: wholeInput(e.target.value) })}
                     required
                   />
                 </div>

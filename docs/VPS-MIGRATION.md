@@ -18,7 +18,7 @@ data layout and the backup format in more depth, and this document does not repe
 |---|---|
 | Repo | `/root/jusail/wazeer` |
 | Backend | Node/Express, `backend/server.js`, listens on **7201** |
-| Frontend | **Vite dev server** on **4200** (see the warning in §8) |
+| Frontend | production build served by `vite preview` on **4200** (`npm run serve`; see §8) |
 | Database | MongoDB 7 in Docker, container `wazeer-mongo`, published on **127.0.0.1:27018** |
 | Process manager | pm2, units `wazeer-backend` and `wazeer-frontend`, boot via `pm2-root.service` |
 | Web server | nginx 1.24 + Certbot |
@@ -285,15 +285,15 @@ Add them with `crontab -e`:
 
 ## 8. Things that will bite you
 
-**The frontend runs as a Vite dev server.** `ecosystem.config.js` starts
-`npm run dev -- --host 0.0.0.0`. That is how production runs today. Two consequences:
+**The frontend is a build served by `vite preview`.** `ecosystem.config.js` runs
+`npm run serve`, which builds into `frontend/dist` and then serves it on 4200, proxying
+`/api` to the backend. (Until 29 Dec 2026 it ran the dev server, whose live-reload connection
+reloaded users' pages whenever a phone woke up, losing unsaved work.) Consequences:
 
-- `frontend/vite.config.js` has `allowedHosts: ['fwr.limecodelabs.com']`. **If the domain
-  changes, add it here or Vite will refuse every request with a host-check error** — which
-  looks like a blank page, not an obvious misconfiguration.
-- It serves unminified source with source maps and keeps an HMR websocket open. Migrating is
-  a good moment to switch to `npm run build` plus nginx serving `frontend/dist`, but that is
-  a change of architecture, not a migration step — do it after the move is proven, not during.
+- `frontend/vite.config.js` has `allowedHosts: ['fwr.limecodelabs.com']` for both the dev
+  server and preview. **If the domain changes, add it here or every request is refused with a
+  host-check error** — which looks like a blank page, not an obvious misconfiguration.
+- Frontend changes show only after `pm2 restart wazeer-frontend`, which rebuilds (~10 s).
 
 **MongoDB has no authentication.** It is safe only because the port is published on
 `127.0.0.1:27018`. Never change that to `0.0.0.0`, and make sure the new VPS firewall allows
