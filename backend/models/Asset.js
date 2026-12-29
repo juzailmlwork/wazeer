@@ -16,6 +16,7 @@ const assetSchema = new mongoose.Schema(
     location: { type: mongoose.Schema.Types.ObjectId, ref: 'AssetLocation', required: true },
     isSample: { type: Boolean, default: false },
     createdBy: { type: String },
+    updatedBy: { type: String },
   },
   { timestamps: true }
 );
